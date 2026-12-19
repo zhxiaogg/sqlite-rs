@@ -64,3 +64,58 @@ jobs:
           #print axioms VSqlite.Proofs.Header.encode_header_refines_spec
           #print axioms VSqlite.Proofs.Header.decode_header_refines_spec
           EOF
+
+  aeneas-freshness:
+    name: Aeneas Translation Freshness (Charon + Aeneas)
+    runs-on: ubuntu-latest
+    env:
+      AENEAS_COMMIT: ab0f2177190919e93e9ad19ede397c239ab229eb
+      AENEAS_RELEASE_TAG: nightly-2026.12.19-ab0f217
+      CHARON_RUST_TOOLCHAIN: nightly-2026-11-25
+      AENEAS_DIR: ${{ runner.tool_cache }}/aeneas-ab0f2177190919e93e9ad19ede397c239ab229eb
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install pinned Rust nightly for Charon
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-11-25
+          components: rustc-dev, llvm-tools, rust-src
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cache pinned Charon + Aeneas binaries
+        id: cache-aeneas
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.AENEAS_DIR }}
+          key: aeneas-${{ runner.os }}-${{ runner.arch }}-${{ env.AENEAS_COMMIT }}-${{ env.CHARON_RUST_TOOLCHAIN }}
+
+      - name: Download pinned Charon + Aeneas release (cache miss)
+        if: steps.cache-aeneas.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$AENEAS_DIR"
+          curl -fsSL \
+            "https://github.com/AeneasVerif/aeneas/releases/download/${AENEAS_RELEASE_TAG}/aeneas-linux-x86_64.tar.gz" \
+            | tar -xz -C "$AENEAS_DIR"
+          if [ ! -x "$AENEAS_DIR/aeneas" ]; then
+            SUBDIR="$(find "$AENEAS_DIR" -maxdepth 2 -name aeneas -type f -printf '%h\n' | head -n 1)"
+            if [ -n "$SUBDIR" ] && [ "$SUBDIR" != "$AENEAS_DIR" ]; then
+              mv "$SUBDIR"/* "$AENEAS_DIR"/
+              rmdir "$SUBDIR"
+            fi
+          fi
+          chmod +x "$AENEAS_DIR/aeneas" "$AENEAS_DIR/charon" "$AENEAS_DIR/charon-driver"
+
+      - name: Add Charon + Aeneas to PATH and verify version
+        run: |
+          echo "$AENEAS_DIR" >> "$GITHUB_PATH"
+          "$AENEAS_DIR/aeneas" -version
+          ls -la "$AENEAS_DIR/charon" "$AENEAS_DIR/charon-driver" "$AENEAS_DIR/aeneas"
+
+      - name: Verify Aeneas-generated Lean 4 code is fresh
+        env:
+          REQUIRE_AENEAS_CHECK: "1"
+        run: ./ci/regen_aeneas.sh --check

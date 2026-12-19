@@ -10,7 +10,9 @@
 #   5. Audits every VSqlite.Proofs.* / VSqlite.Specs.* declaration's transitive
 #      axioms after a successful build, allowing only propext, Classical.choice,
 #      and Quot.sound.
-#   6. Reports Charon / Aeneas availability and emits a structured Verification Receipt.
+#   6. Runs `./ci/regen_aeneas.sh --check` whenever `charon` and `aeneas` are on PATH
+#      (or fails if `REQUIRE_AENEAS_CHECK=1` and either binary is missing), then emits
+#      a structured Verification Receipt.
 
 set -euo pipefail
 
@@ -327,9 +329,19 @@ else
 fi
 
 if command -v charon >/dev/null 2>&1 && command -v aeneas >/dev/null 2>&1; then
-    AENEAS_STATUS="AVAILABLE"
+    echo "Running Aeneas translation freshness check (./ci/regen_aeneas.sh --check)..."
+    if "$REPO_ROOT/ci/regen_aeneas.sh" --check; then
+        AENEAS_STATUS="PASS (fresh, zero diff)"
+    else
+        AENEAS_STATUS="FAIL (stale generated Lean output)"
+        FAILURES=$((FAILURES + 1))
+    fi
+elif [ "${REQUIRE_AENEAS_CHECK:-0}" = "1" ]; then
+    echo "  FAIL: REQUIRE_AENEAS_CHECK=1 but charon and/or aeneas not found on PATH." >&2
+    AENEAS_STATUS="FAIL (REQUIRE_AENEAS_CHECK=1 but charon/aeneas not installed)"
+    FAILURES=$((FAILURES + 1))
 else
-    AENEAS_STATUS="NOT_INSTALLED (expected for Phase 0.1; required in Phase 0.2+)"
+    AENEAS_STATUS="NOT_INSTALLED (skipped; set REQUIRE_AENEAS_CHECK=1 or install charon+aeneas to enforce)"
 fi
 
 # ------------------------------------------------------------
