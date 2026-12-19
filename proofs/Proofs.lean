@@ -4,3 +4,6 @@
 import Proofs.Sanity
 import Proofs.CrashDisk
 import Proofs.WalCodec
+import Proofs.Generated.VsqliteCore
+import Proofs.Varint
+import Proofs.Header

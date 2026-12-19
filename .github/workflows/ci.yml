@@ -13,8 +13,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Ensure sqlite3 CLI is installed (for differential tests)
+        run: |
+          if ! command -v sqlite3 >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y sqlite3
+          fi
+          sqlite3 --version
+
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Cache Cargo registry & build artifacts
         uses: Swatinem/rust-cache@v2
@@ -24,8 +33,34 @@ jobs:
         with:
           build: false
 
+      - name: Fetch Mathlib/Aeneas Lean cache
+        run: |
+          lake exe cache get
+
+      - name: Run cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
       - name: Run cargo test --workspace
         run: cargo test --workspace
 
       - name: Run anti-cheating verification audit
         run: ./ci/audit.sh
+
+      - name: Verify Lean 4 theorem axioms (kernel-only)
+        run: |
+          lake env lean --stdin <<'EOF'
+          import Proofs
+          #print axioms VSqlite.Proofs.header_100_has_magic_length
+          #print axioms VSqlite.Proofs.Varint.decode_varint_total
+          #print axioms VSqlite.Proofs.Varint.encode_varint_total
+          #print axioms VSqlite.Proofs.Varint.rust_varint_roundtrip
+          #print axioms VSqlite.Proofs.Varint.encode_varint_refines_spec
+          #print axioms VSqlite.Proofs.Varint.decode_varint_refines_spec
+          #print axioms VSqlite.Proofs.Header.decode_header_total
+          #print axioms VSqlite.Proofs.Header.encode_header_total
+          #print axioms VSqlite.Proofs.Header.rust_header_roundtrip
+          #print axioms VSqlite.Proofs.Header.is_valid_page_size_refines_spec
+          #print axioms VSqlite.Proofs.Header.is_valid_header_refines_spec
+          #print axioms VSqlite.Proofs.Header.encode_header_refines_spec
+          #print axioms VSqlite.Proofs.Header.decode_header_refines_spec
+          EOF

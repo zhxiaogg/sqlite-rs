@@ -4,3 +4,5 @@
 import Specs.Core
 import Specs.CrashDisk
 import Specs.WalCodec
+import Specs.Varint
+import Specs.Header
