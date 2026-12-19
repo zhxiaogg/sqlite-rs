@@ -3,11 +3,14 @@
 #
 # Checks:
 #   1. Rejects forbidden Lean 4 constructs in specs/ and proofs/:
-#      sorry, admit, axiom, native_decide, @[implemented_by], @[extern]
+#      sorry, admit, axiom, native_decide, bv_decide, @[implemented_by], @[extern]
 #   2. Rejects `unsafe` inside crates/vsqlite-core/ and verifies #![forbid(unsafe_code)].
 #   3. Runs `cargo test --workspace`.
 #   4. Runs `lake build` when Lean 4 / Lake is installed (fails if Lean build fails).
-#   5. Reports Charon / Aeneas availability and emits a structured Verification Receipt.
+#   5. Audits every VSqlite.Proofs.* / VSqlite.Specs.* declaration's transitive
+#      axioms after a successful build, allowing only propext, Classical.choice,
+#      and Quot.sound.
+#   6. Reports Charon / Aeneas availability and emits a structured Verification Receipt.
 
 set -euo pipefail
 
@@ -19,6 +22,8 @@ LEAN_AUDIT_STATUS="PASS"
 RUST_UNSAFE_STATUS="PASS"
 CARGO_TEST_STATUS="PASS"
 LAKE_BUILD_STATUS="SKIPPED"
+AXIOM_AUDIT_STATUS="SKIPPED"
+AXIOM_AUDIT_SUMMARY="not run (Lean build did not pass)"
 AENEAS_STATUS="NOT_INSTALLED"
 
 echo "============================================================"
@@ -110,6 +115,7 @@ patterns = [
     ("admit", re.compile(r"\badmit\b")),
     ("axiom", re.compile(r"\baxiom\b")),
     ("native_decide", re.compile(r"\bnative_decide\b")),
+    ("bv_decide", re.compile(r"\bbv_decide\b")),
     ("@[implemented_by]", re.compile(r"@\[[^\]]*\bimplemented_by\b")),
     ("@[extern]", re.compile(r"@\[[^\]]*\bextern\b")),
 ]
@@ -281,20 +287,43 @@ else
 fi
 
 # ------------------------------------------------------------
-# 4. Lean 4 Build & Aeneas Availability Check
+# 4. Lean 4 Build, Kernel-Only Axiom Audit & Aeneas Availability
 # ------------------------------------------------------------
-echo "[4/4] Checking Lean 4 build & translation toolchain..."
+echo "[4/4] Checking Lean 4 build, axiom dependencies & translation toolchain..."
 LEAN_VERSION="not installed"
 if command -v lake >/dev/null 2>&1 && [ -f "$REPO_ROOT/lakefile.toml" ]; then
     LEAN_VERSION="$(lean --version 2>&1 | head -n 1 || echo "unknown")"
     if lake build; then
         LAKE_BUILD_STATUS="PASS"
+        echo "Running kernel-only transitive axiom audit..."
+        if AXIOM_AUDIT_OUTPUT="$(lake env lean "$REPO_ROOT/ci/check_axioms.lean" 2>&1)"; then
+            printf '%s\n' "$AXIOM_AUDIT_OUTPUT"
+            AXIOM_AUDIT_SUMMARY="$(printf '%s\n' "$AXIOM_AUDIT_OUTPUT" | grep -E '^AXIOM_AUDIT: [1-9][0-9]* declarations checked, 0 non-standard axioms$' | sed 's/^AXIOM_AUDIT: //' || true)"
+            if [ -n "$AXIOM_AUDIT_SUMMARY" ]; then
+                AXIOM_AUDIT_STATUS="PASS"
+            else
+                AXIOM_AUDIT_STATUS="FAIL"
+                AXIOM_AUDIT_SUMMARY="missing or malformed audit summary"
+                echo "  FAIL: Axiom checker did not produce a valid, non-empty audit summary."
+                FAILURES=$((FAILURES + 1))
+            fi
+        else
+            printf '%s\n' "$AXIOM_AUDIT_OUTPUT"
+            AXIOM_AUDIT_STATUS="FAIL"
+            AXIOM_AUDIT_SUMMARY="non-standard axioms or checker error (see diagnostics above)"
+            echo "  FAIL: Kernel-only axiom audit failed."
+            FAILURES=$((FAILURES + 1))
+        fi
     else
         LAKE_BUILD_STATUS="FAIL"
+        AXIOM_AUDIT_STATUS="SKIPPED"
+        AXIOM_AUDIT_SUMMARY="not run (Lean build failed)"
         FAILURES=$((FAILURES + 1))
     fi
 else
     LAKE_BUILD_STATUS="SKIPPED (lake or lakefile.toml not present)"
+    AXIOM_AUDIT_STATUS="SKIPPED (lake or lakefile.toml not present)"
+    AXIOM_AUDIT_SUMMARY="not run (lake or lakefile.toml not present)"
 fi
 
 if command -v charon >/dev/null 2>&1 && command -v aeneas >/dev/null 2>&1; then
@@ -323,6 +352,7 @@ echo "Lean Anti-Cheat Gate : $LEAN_AUDIT_STATUS"
 echo "Rust Safe-Core Gate  : $RUST_UNSAFE_STATUS"
 echo "Cargo Test Gate      : $CARGO_TEST_STATUS"
 echo "Lean Build Gate      : $LAKE_BUILD_STATUS"
+echo "Lean Axiom Gate      : $AXIOM_AUDIT_STATUS ($AXIOM_AUDIT_SUMMARY)"
 echo "Charon/Aeneas Status : $AENEAS_STATUS"
 echo "Overall Result       : $([ "$FAILURES" -eq 0 ] && echo "PASS" || echo "FAIL ($FAILURES gate(s) failed)")"
 echo "============================================================"
