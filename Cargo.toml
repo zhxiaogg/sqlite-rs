@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/vsqlite-core",
+    "crates/vsqlite-vfs",
 ]
 resolver = "2"
 

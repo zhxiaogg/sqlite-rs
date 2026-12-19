@@ -9,6 +9,10 @@
 #[cfg(any(test, feature = "std"))]
 extern crate std;
 
+pub mod vfs;
+
+pub use vfs::IoError;
+
 /// SQLite3 database header magic string (`"SQLite format 3\0"`).
 pub const SQLITE_HEADER_MAGIC: [u8; 16] = *b"SQLite format 3\0";
 
@@ -21,6 +25,8 @@ pub enum Error {
     Corrupt,
     /// Database header failed validation.
     InvalidHeader,
+    /// An underlying virtual filesystem operation failed.
+    Io(vfs::IoError),
 }
 
 /// Checks whether a 16-byte prefix matches the SQLite3 file format magic header.

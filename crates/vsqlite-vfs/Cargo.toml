@@ -1,0 +1,13 @@
+[package]
+name = "vsqlite-vfs"
+version = "0.1.0"
+description = "Deterministic simulated and POSIX filesystem adapters for vsqlite"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dependencies]
+vsqlite-core = { path = "../vsqlite-core" }
