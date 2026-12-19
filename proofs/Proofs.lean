@@ -3,3 +3,4 @@
 -/
 import Proofs.Sanity
 import Proofs.CrashDisk
+import Proofs.WalCodec

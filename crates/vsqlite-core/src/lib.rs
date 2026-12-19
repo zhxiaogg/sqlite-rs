@@ -10,8 +10,16 @@
 extern crate std;
 
 pub mod vfs;
+pub mod wal_codec;
 
 pub use vfs::IoError;
+pub use wal_codec::{
+    WAL_FORMAT_VERSION, WAL_FRAME_HEADER_CHECKSUM_PREFIX_SIZE, WAL_FRAME_HEADER_SIZE,
+    WAL_HEADER_CHECKSUM_PREFIX_SIZE, WAL_HEADER_SIZE, WAL_MAGIC_BE, WAL_MAGIC_LE,
+    WalChecksumEndian, WalFrameHeader, WalHeader, decode_wal_frame_header, decode_wal_header,
+    encode_wal_frame_header, encode_wal_header, is_valid_page_size, verify_wal_frame_checksum,
+    wal_checksum,
+};
 
 /// SQLite3 database header magic string (`"SQLite format 3\0"`).
 pub const SQLITE_HEADER_MAGIC: [u8; 16] = *b"SQLite format 3\0";

@@ -3,3 +3,4 @@
 -/
 import Specs.Core
 import Specs.CrashDisk
+import Specs.WalCodec
