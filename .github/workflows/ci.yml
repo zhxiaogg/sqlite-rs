@@ -72,7 +72,6 @@ jobs:
       AENEAS_COMMIT: ab0f2177190919e93e9ad19ede397c239ab229eb
       AENEAS_RELEASE_TAG: nightly-2026.12.19-ab0f217
       CHARON_RUST_TOOLCHAIN: nightly-2026-11-25
-      AENEAS_DIR: ${{ runner.tool_cache }}/aeneas-ab0f2177190919e93e9ad19ede397c239ab229eb
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -90,12 +89,13 @@ jobs:
         id: cache-aeneas
         uses: actions/cache@v4
         with:
-          path: ${{ env.AENEAS_DIR }}
+          path: ${{ runner.tool_cache }}/aeneas-${{ env.AENEAS_COMMIT }}
           key: aeneas-${{ runner.os }}-${{ runner.arch }}-${{ env.AENEAS_COMMIT }}-${{ env.CHARON_RUST_TOOLCHAIN }}
 
       - name: Download pinned Charon + Aeneas release (cache miss)
         if: steps.cache-aeneas.outputs.cache-hit != 'true'
         run: |
+          AENEAS_DIR="$RUNNER_TOOL_CACHE/aeneas-$AENEAS_COMMIT"
           mkdir -p "$AENEAS_DIR"
           curl -fsSL \
             "https://github.com/AeneasVerif/aeneas/releases/download/${AENEAS_RELEASE_TAG}/aeneas-linux-x86_64.tar.gz" \
@@ -111,6 +111,7 @@ jobs:
 
       - name: Add Charon + Aeneas to PATH and verify version
         run: |
+          AENEAS_DIR="$RUNNER_TOOL_CACHE/aeneas-$AENEAS_COMMIT"
           echo "$AENEAS_DIR" >> "$GITHUB_PATH"
           "$AENEAS_DIR/aeneas" -version
           ls -la "$AENEAS_DIR/charon" "$AENEAS_DIR/charon-driver" "$AENEAS_DIR/aeneas"
