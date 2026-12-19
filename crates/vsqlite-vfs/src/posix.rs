@@ -195,18 +195,22 @@ unsafe fn full_fsync(fd: RawFd) -> libc::c_int {
 mod tests {
     use super::*;
     use std::io::{Read, Seek, SeekFrom, Write};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    static NEXT_TEST_DIR_ID: AtomicU64 = AtomicU64::new(0);
 
     struct TestDir(std::path::PathBuf);
 
     impl TestDir {
         fn new() -> Self {
+            let pid = std::process::id();
+            let seq = NEXT_TEST_DIR_ID.fetch_add(1, Ordering::Relaxed);
             let nonce = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let path =
-                std::env::temp_dir().join(format!("vsqlite-posix-{}-{nonce}", std::process::id()));
+            let path = std::env::temp_dir().join(format!("vsqlite-posix-{pid}-{nonce}-{seq}"));
             std::fs::create_dir(&path).unwrap();
             Self(path)
         }
