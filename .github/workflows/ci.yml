@@ -54,7 +54,13 @@ jobs:
           #print axioms VSqlite.Proofs.Varint.decode_varint_total
           #print axioms VSqlite.Proofs.Varint.encode_varint_total
           #print axioms VSqlite.Proofs.Varint.rust_varint_roundtrip
+          #print axioms VSqlite.Proofs.Varint.encode_varint_refines_spec
+          #print axioms VSqlite.Proofs.Varint.decode_varint_refines_spec
           #print axioms VSqlite.Proofs.Header.decode_header_total
           #print axioms VSqlite.Proofs.Header.encode_header_total
           #print axioms VSqlite.Proofs.Header.rust_header_roundtrip
+          #print axioms VSqlite.Proofs.Header.is_valid_page_size_refines_spec
+          #print axioms VSqlite.Proofs.Header.is_valid_header_refines_spec
+          #print axioms VSqlite.Proofs.Header.encode_header_refines_spec
+          #print axioms VSqlite.Proofs.Header.decode_header_refines_spec
           EOF

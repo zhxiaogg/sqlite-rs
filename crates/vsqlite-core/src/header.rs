@@ -17,7 +17,7 @@ pub struct DatabaseHeader {
     /// Database page size in bytes: a power of two in `512..=65536`.
     /// On disk, `65536` is encoded as the big-endian `u16` value `1`.
     pub page_size: u32,
-    /// File format write version (`1` = legacy rollback journal, `2` = WAL).
+    /// File format write version (`1` = legacy rollback journal, `2` = WAL, `> 2` = future read-only format).
     pub write_version: u8,
     /// File format read version (`1` = legacy rollback journal, `2` = WAL).
     pub read_version: u8,
@@ -39,7 +39,7 @@ pub struct DatabaseHeader {
     pub default_page_cache_size: u32,
     /// Page number of the largest root b-tree page when in auto-vacuum mode (offset 52).
     pub largest_root_btree_page: u32,
-    /// Database text encoding (`1` = UTF-8, `2` = UTF-16le, `3` = UTF-16be, offset 56).
+    /// Database text encoding (`1` = UTF-8, `2` = UTF-16le, `3` = UTF-16be, or `0` when `schema_format == 0`, offset 56).
     pub text_encoding: u32,
     /// User version (offset 60).
     pub user_version: u32,
@@ -65,16 +65,26 @@ pub fn is_valid_page_size(page_size: u32) -> bool {
         || page_size == 65536
 }
 
-/// Returns `true` iff `hdr` satisfies all SQLite3 database header invariants.
+/// Returns `true` iff `hdr` satisfies all SQLite3 database header invariants (SQLite File Format §1.3).
+///
+/// - `page_size`: power of two in `512..=65536`.
+/// - `write_version`: `>= 1` (`1` = legacy, `2` = WAL, `> 2` = future format opened read-only per §1.3.3).
+/// - `read_version`: `1` or `2`.
+/// - Usable page size: `page_size - reserved_space >= 480`.
+/// - `schema_format`: `0..=4` (`0` for a brand-new/schema-less database).
+/// - `text_encoding`: `1` (UTF-8), `2` (UTF-16le), `3` (UTF-16be), or `0` when `schema_format == 0`.
+/// - Incremental vacuum (§1.3.13): if `largest_root_btree_page == 0`, `incremental_vacuum_mode` must be `0`.
 pub fn is_valid_header(hdr: &DatabaseHeader) -> bool {
     is_valid_page_size(hdr.page_size)
-        && (hdr.write_version == 1 || hdr.write_version == 2)
+        && hdr.write_version >= 1
         && (hdr.read_version == 1 || hdr.read_version == 2)
         && (hdr.page_size - (hdr.reserved_space as u32) >= MIN_USABLE_PAGE_SIZE)
         && hdr.schema_format <= 4
         && (hdr.text_encoding == 1
             || hdr.text_encoding == 2
-            || hdr.text_encoding == 3)
+            || hdr.text_encoding == 3
+            || (hdr.text_encoding == 0 && hdr.schema_format == 0))
+        && (hdr.largest_root_btree_page != 0 || hdr.incremental_vacuum_mode == 0)
 }
 
 fn read_u16_be(input: &[u8], offset: usize) -> u16 {

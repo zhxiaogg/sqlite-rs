@@ -980,4 +980,736 @@ theorem rust_varint_roundtrip (value : Std.U64) (out : Array Std.U8 9#usize) :
                     have hv_eq : v = value := UScalar.eq_of_val_eq (hv.trans (nat_reconstruct_9 value.val hlt))
                     rw [hv_eq])
 
+/-! ### Explicit refinement theorems connecting Aeneas-generated Rust codecs to `Specs.Varint` -/
+
+/-- Conversion from Aeneas `Std.U8` to Lean `UInt8`. -/
+def u8ToUInt8 (b : Std.U8) : UInt8 := UInt8.ofBitVec b.bv
+
+/-- Conversion from Aeneas `Std.U64` to Lean `UInt64`. -/
+def u64ToUInt64 (v : Std.U64) : UInt64 := UInt64.ofBitVec v.bv
+
+private theorem u8ToUInt8_toNat (b : Std.U8) : (u8ToUInt8 b).toNat = b.val := rfl
+
+private theorem u64ToUInt64_toNat (v : Std.U64) : (u64ToUInt64 v).toNat = v.val := rfl
+
+private theorem u8_eq_of_toNat_eq (a : Std.U8) (b : UInt8) (h : a.val = b.toNat) :
+    u8ToUInt8 a = b := by
+  apply UInt8.eq_of_toBitVec_eq
+  apply BitVec.eq_of_toNat_eq
+  exact h
+
+private theorem u64_eq_of_toNat_eq (a : Std.U64) (b : UInt64) (h : a.val = b.toNat) :
+    u64ToUInt64 a = b := by
+  apply UInt64.eq_of_toBitVec_eq
+  apply BitVec.eq_of_toNat_eq
+  exact h
+
+private theorem spec_cont_byte_eq (value : Std.U64) (k : UInt64) (hk : k.toNat < 64)
+    (s m : Std.U64) (c b : Std.U8)
+    (hs : s.bv = value.bv >>> k.toNat)
+    (hm : m.bv = s.bv &&& 127#64)
+    (hc : c = UScalar.cast .U8 m)
+    (hb : b.bv = c.bv ||| 128#8) :
+    u8ToUInt8 b =
+      (((u64ToUInt64 value >>> k) &&& 0x7f).toUInt8 ||| 0x80) := by
+  apply UInt8.eq_of_toBitVec_eq
+  have h1 : b.bv = ((value.bv >>> k.toNat) &&& 127#64).setWidth 8 ||| 128#8 := by
+    rw [hb, hc]
+    change (m.bv.setWidth 8 ||| 128#8) = _
+    rw [hm, hs]
+  have h2 : ((((u64ToUInt64 value >>> k) &&& 0x7f).toUInt8 ||| 0x80)).toBitVec =
+      ((value.bv >>> k.toNat) &&& 127#64).setWidth 8 ||| 128#8 := by
+    have hk_mod : k.toNat % 64 = k.toNat := Nat.mod_eq_of_lt hk
+    simp [u64ToUInt64, UInt8.toBitVec_or, UInt64.toBitVec_toUInt8,
+          UInt64.toBitVec_shiftRight, hk_mod]
+  exact h1.trans h2.symm
+
+private theorem spec_last7_byte_eq (value m : Std.U64) (c : Std.U8)
+    (hm : m.bv = value.bv &&& 127#64)
+    (hc : c = UScalar.cast .U8 m) :
+    u8ToUInt8 c = (u64ToUInt64 value &&& 0x7f).toUInt8 := by
+  apply UInt8.eq_of_toBitVec_eq
+  rw [hc]
+  change m.bv.setWidth 8 = _
+  rw [hm]
+  rfl
+
+private theorem spec_last8_byte_eq (value m : Std.U64) (c : Std.U8)
+    (hm : m.bv = value.bv &&& 255#64)
+    (hc : c = UScalar.cast .U8 m) :
+    u8ToUInt8 c = (u64ToUInt64 value &&& 0xff).toUInt8 := by
+  apply UInt8.eq_of_toBitVec_eq
+  rw [hc]
+  change m.bv.setWidth 8 = _
+  rw [hm]
+  rfl
+
+private theorem arr9_take_step (arr : Array Std.U8 9#usize) (k : Nat) (hk : k < 9) :
+    (arr.val.take (k + 1)).map u8ToUInt8 =
+      (arr.val.take k).map u8ToUInt8 ++ [u8ToUInt8 (arr9_get arr k hk)] := by
+  have hlen : k < arr.val.length := by have := arr.property; simp; omega
+  rw [List.take_add_one, List.getElem?_eq_getElem hlen, Option.toList_some, List.map_append]
+  simp [arr9_get, Array.to_slice]
+
+private theorem arr9_take_map_1 (arr : Array Std.U8 9#usize) :
+    (arr.val.take 1).map u8ToUInt8 = [u8ToUInt8 (arr9_get arr 0 (by decide))] := by
+  rw [arr9_take_step arr 0 (by decide)]; rfl
+
+private theorem arr9_take_map_2 (arr : Array Std.U8 9#usize) :
+    (arr.val.take 2).map u8ToUInt8 =
+      [u8ToUInt8 (arr9_get arr 0 (by decide)), u8ToUInt8 (arr9_get arr 1 (by decide))] := by
+  rw [arr9_take_step arr 1 (by decide), arr9_take_map_1]; rfl
+
+private theorem arr9_take_map_3 (arr : Array Std.U8 9#usize) :
+    (arr.val.take 3).map u8ToUInt8 =
+      [u8ToUInt8 (arr9_get arr 0 (by decide)), u8ToUInt8 (arr9_get arr 1 (by decide)),
+       u8ToUInt8 (arr9_get arr 2 (by decide))] := by
+  rw [arr9_take_step arr 2 (by decide), arr9_take_map_2]; rfl
+
+private theorem arr9_take_map_4 (arr : Array Std.U8 9#usize) :
+    (arr.val.take 4).map u8ToUInt8 =
+      [u8ToUInt8 (arr9_get arr 0 (by decide)), u8ToUInt8 (arr9_get arr 1 (by decide)),
+       u8ToUInt8 (arr9_get arr 2 (by decide)), u8ToUInt8 (arr9_get arr 3 (by decide))] := by
+  rw [arr9_take_step arr 3 (by decide), arr9_take_map_3]; rfl
+
+private theorem arr9_take_map_5 (arr : Array Std.U8 9#usize) :
+    (arr.val.take 5).map u8ToUInt8 =
+      [u8ToUInt8 (arr9_get arr 0 (by decide)), u8ToUInt8 (arr9_get arr 1 (by decide)),
+       u8ToUInt8 (arr9_get arr 2 (by decide)), u8ToUInt8 (arr9_get arr 3 (by decide)),
+       u8ToUInt8 (arr9_get arr 4 (by decide))] := by
+  rw [arr9_take_step arr 4 (by decide), arr9_take_map_4]; rfl
+
+private theorem arr9_take_map_6 (arr : Array Std.U8 9#usize) :
+    (arr.val.take 6).map u8ToUInt8 =
+      [u8ToUInt8 (arr9_get arr 0 (by decide)), u8ToUInt8 (arr9_get arr 1 (by decide)),
+       u8ToUInt8 (arr9_get arr 2 (by decide)), u8ToUInt8 (arr9_get arr 3 (by decide)),
+       u8ToUInt8 (arr9_get arr 4 (by decide)), u8ToUInt8 (arr9_get arr 5 (by decide))] := by
+  rw [arr9_take_step arr 5 (by decide), arr9_take_map_5]; rfl
+
+private theorem arr9_take_map_7 (arr : Array Std.U8 9#usize) :
+    (arr.val.take 7).map u8ToUInt8 =
+      [u8ToUInt8 (arr9_get arr 0 (by decide)), u8ToUInt8 (arr9_get arr 1 (by decide)),
+       u8ToUInt8 (arr9_get arr 2 (by decide)), u8ToUInt8 (arr9_get arr 3 (by decide)),
+       u8ToUInt8 (arr9_get arr 4 (by decide)), u8ToUInt8 (arr9_get arr 5 (by decide)),
+       u8ToUInt8 (arr9_get arr 6 (by decide))] := by
+  rw [arr9_take_step arr 6 (by decide), arr9_take_map_6]; rfl
+
+private theorem arr9_take_map_8 (arr : Array Std.U8 9#usize) :
+    (arr.val.take 8).map u8ToUInt8 =
+      [u8ToUInt8 (arr9_get arr 0 (by decide)), u8ToUInt8 (arr9_get arr 1 (by decide)),
+       u8ToUInt8 (arr9_get arr 2 (by decide)), u8ToUInt8 (arr9_get arr 3 (by decide)),
+       u8ToUInt8 (arr9_get arr 4 (by decide)), u8ToUInt8 (arr9_get arr 5 (by decide)),
+       u8ToUInt8 (arr9_get arr 6 (by decide)), u8ToUInt8 (arr9_get arr 7 (by decide))] := by
+  rw [arr9_take_step arr 7 (by decide), arr9_take_map_7]; rfl
+
+private theorem arr9_take_map_9 (arr : Array Std.U8 9#usize) :
+    (arr.val.take 9).map u8ToUInt8 =
+      [u8ToUInt8 (arr9_get arr 0 (by decide)), u8ToUInt8 (arr9_get arr 1 (by decide)),
+       u8ToUInt8 (arr9_get arr 2 (by decide)), u8ToUInt8 (arr9_get arr 3 (by decide)),
+       u8ToUInt8 (arr9_get arr 4 (by decide)), u8ToUInt8 (arr9_get arr 5 (by decide)),
+       u8ToUInt8 (arr9_get arr 6 (by decide)), u8ToUInt8 (arr9_get arr 7 (by decide)),
+       u8ToUInt8 (arr9_get arr 8 (by decide))] := by
+  rw [arr9_take_step arr 8 (by decide), arr9_take_map_8]; rfl
+
+set_option maxHeartbeats 1200000 in
+/-- Exact canonical refinement of Aeneas-generated `encode_varint` against
+    human-owned `VSqlite.Specs.specEncodeVarint`: for every `u64` value and
+    buffer `out`, the written prefix `out'[..n]` equals `specEncodeVarint value`
+    byte-for-byte. -/
+theorem encode_varint_refines_spec (value : Std.U64) (out : Array Std.U8 9#usize) :
+    encode_varint value out ⦃ n out' =>
+      n.val = (specEncodeVarint (u64ToUInt64 value)).length ∧
+      (out'.val.take n.val).map u8ToUInt8 = specEncodeVarint (u64ToUInt64 value) ⦄ := by
+  unfold encode_varint
+  by_cases h1 : value ≤ 127#u64
+  · simp only [h1, ↓reduceIte]; step*
+    have h1' : u64ToUInt64 value ≤ 0x7f := (ui64_le_iff value 0x7f).2 (by show value.val ≤ 127; scalar_tac)
+    unfold specEncodeVarint; simp only [h1', ↓reduceIte, List.length_singleton]
+    refine ⟨rfl, ?_⟩
+    change (out1.val.take 1).map u8ToUInt8 = _
+    rw [arr9_take_map_1, out1_post, arr9_get_set_eq _ 0#usize 0 _ (by decide) (by decide), i_post]
+    rfl
+  · simp only [h1, ↓reduceIte]
+    have h1' : ¬(u64ToUInt64 value ≤ 0x7f) := by rw [u64ToUInt64, ui64_le_iff]; show ¬(value.val ≤ 127); scalar_tac
+    by_cases h2 : value ≤ 16383#u64
+    · simp only [h2, ↓reduceIte]; step*
+      have h2' : u64ToUInt64 value ≤ 0x3fff := (ui64_le_iff value 0x3fff).2 (by show value.val ≤ 16383; scalar_tac)
+      unfold specEncodeVarint; simp only [h1', h2', ↓reduceIte, List.length_cons, List.length_nil]
+      refine ⟨rfl, ?_⟩
+      change (out2.val.take 2).map u8ToUInt8 = _
+      rw [arr9_take_map_2, out2_post,
+          arr9_get_set_ne _ 1#usize 0 _ (by decide) (by decide),
+          arr9_get_set_eq _ 1#usize 1 _ (by decide) (by decide),
+          out1_post, arr9_get_set_eq _ 0#usize 0 _ (by decide) (by decide)]
+      rw [spec_cont_byte_eq value 7 (by decide) i i1 i2 i3 i_post1 i1_post1 i2_post i3_post1,
+          spec_last7_byte_eq value i4 i5 i4_post1 i5_post]
+    · simp only [h2, ↓reduceIte]
+      have h2' : ¬(u64ToUInt64 value ≤ 0x3fff) := by rw [u64ToUInt64, ui64_le_iff]; show ¬(value.val ≤ 16383); scalar_tac
+      by_cases h3 : value ≤ 2097151#u64
+      · simp only [h3, ↓reduceIte]; step*
+        have h3' : u64ToUInt64 value ≤ 0x1fffff := (ui64_le_iff value 0x1fffff).2 (by show value.val ≤ 2097151; scalar_tac)
+        unfold specEncodeVarint; simp only [h1', h2', h3', ↓reduceIte, List.length_cons, List.length_nil]
+        refine ⟨rfl, ?_⟩
+        change (out3.val.take 3).map u8ToUInt8 = _
+        rw [arr9_take_map_3, out3_post,
+            arr9_get_set_ne _ 2#usize 0 _ (by decide) (by decide),
+            arr9_get_set_ne _ 2#usize 1 _ (by decide) (by decide),
+            arr9_get_set_eq _ 2#usize 2 _ (by decide) (by decide),
+            out2_post,
+            arr9_get_set_ne _ 1#usize 0 _ (by decide) (by decide),
+            arr9_get_set_eq _ 1#usize 1 _ (by decide) (by decide),
+            out1_post, arr9_get_set_eq _ 0#usize 0 _ (by decide) (by decide)]
+        rw [spec_cont_byte_eq value 14 (by decide) i i1 i2 i3 i_post1 i1_post1 i2_post i3_post1,
+            spec_cont_byte_eq value 7 (by decide) i4 i5 i6 i7 i4_post1 i5_post1 i6_post i7_post1,
+            spec_last7_byte_eq value i8 i9 i8_post1 i9_post]
+      · simp only [h3, ↓reduceIte]
+        have h3' : ¬(u64ToUInt64 value ≤ 0x1fffff) := by rw [u64ToUInt64, ui64_le_iff]; show ¬(value.val ≤ 2097151); scalar_tac
+        by_cases h4 : value ≤ 268435455#u64
+        · simp only [h4, ↓reduceIte]; step*
+          have h4' : u64ToUInt64 value ≤ 0x0fffffff := (ui64_le_iff value 0x0fffffff).2 (by show value.val ≤ 268435455; scalar_tac)
+          unfold specEncodeVarint; simp only [h1', h2', h3', h4', ↓reduceIte, List.length_cons, List.length_nil]
+          refine ⟨rfl, ?_⟩
+          change (out4.val.take 4).map u8ToUInt8 = _
+          rw [arr9_take_map_4, out4_post,
+              arr9_get_set_ne _ 3#usize 0 _ (by decide) (by decide),
+              arr9_get_set_ne _ 3#usize 1 _ (by decide) (by decide),
+              arr9_get_set_ne _ 3#usize 2 _ (by decide) (by decide),
+              arr9_get_set_eq _ 3#usize 3 _ (by decide) (by decide),
+              out3_post,
+              arr9_get_set_ne _ 2#usize 0 _ (by decide) (by decide),
+              arr9_get_set_ne _ 2#usize 1 _ (by decide) (by decide),
+              arr9_get_set_eq _ 2#usize 2 _ (by decide) (by decide),
+              out2_post,
+              arr9_get_set_ne _ 1#usize 0 _ (by decide) (by decide),
+              arr9_get_set_eq _ 1#usize 1 _ (by decide) (by decide),
+              out1_post, arr9_get_set_eq _ 0#usize 0 _ (by decide) (by decide)]
+          rw [spec_cont_byte_eq value 21 (by decide) i i1 i2 i3 i_post1 i1_post1 i2_post i3_post1,
+              spec_cont_byte_eq value 14 (by decide) i4 i5 i6 i7 i4_post1 i5_post1 i6_post i7_post1,
+              spec_cont_byte_eq value 7 (by decide) i8 i9 i10 i11 i8_post1 i9_post1 i10_post i11_post1,
+              spec_last7_byte_eq value i12 i13 i12_post1 i13_post]
+        · simp only [h4, ↓reduceIte]
+          have h4' : ¬(u64ToUInt64 value ≤ 0x0fffffff) := by rw [u64ToUInt64, ui64_le_iff]; show ¬(value.val ≤ 268435455); scalar_tac
+          by_cases h5 : value ≤ 34359738367#u64
+          · simp only [h5, ↓reduceIte]; step*
+            have h5' : u64ToUInt64 value ≤ 0x07ffffffff := (ui64_le_iff value 0x07ffffffff).2 (by show value.val ≤ 34359738367; scalar_tac)
+            unfold specEncodeVarint; simp only [h1', h2', h3', h4', h5', ↓reduceIte, List.length_cons, List.length_nil]
+            refine ⟨rfl, ?_⟩
+            change (out5.val.take 5).map u8ToUInt8 = _
+            rw [arr9_take_map_5, out5_post,
+                arr9_get_set_ne _ 4#usize 0 _ (by decide) (by decide),
+                arr9_get_set_ne _ 4#usize 1 _ (by decide) (by decide),
+                arr9_get_set_ne _ 4#usize 2 _ (by decide) (by decide),
+                arr9_get_set_ne _ 4#usize 3 _ (by decide) (by decide),
+                arr9_get_set_eq _ 4#usize 4 _ (by decide) (by decide),
+                out4_post,
+                arr9_get_set_ne _ 3#usize 0 _ (by decide) (by decide),
+                arr9_get_set_ne _ 3#usize 1 _ (by decide) (by decide),
+                arr9_get_set_ne _ 3#usize 2 _ (by decide) (by decide),
+                arr9_get_set_eq _ 3#usize 3 _ (by decide) (by decide),
+                out3_post,
+                arr9_get_set_ne _ 2#usize 0 _ (by decide) (by decide),
+                arr9_get_set_ne _ 2#usize 1 _ (by decide) (by decide),
+                arr9_get_set_eq _ 2#usize 2 _ (by decide) (by decide),
+                out2_post,
+                arr9_get_set_ne _ 1#usize 0 _ (by decide) (by decide),
+                arr9_get_set_eq _ 1#usize 1 _ (by decide) (by decide),
+                out1_post, arr9_get_set_eq _ 0#usize 0 _ (by decide) (by decide)]
+            rw [spec_cont_byte_eq value 28 (by decide) i i1 i2 i3 i_post1 i1_post1 i2_post i3_post1,
+                spec_cont_byte_eq value 21 (by decide) i4 i5 i6 i7 i4_post1 i5_post1 i6_post i7_post1,
+                spec_cont_byte_eq value 14 (by decide) i8 i9 i10 i11 i8_post1 i9_post1 i10_post i11_post1,
+                spec_cont_byte_eq value 7 (by decide) i12 i13 i14 i15 i12_post1 i13_post1 i14_post i15_post1,
+                spec_last7_byte_eq value i16 i17 i16_post1 i17_post]
+          · simp only [h5, ↓reduceIte]
+            have h5' : ¬(u64ToUInt64 value ≤ 0x07ffffffff) := by rw [u64ToUInt64, ui64_le_iff]; show ¬(value.val ≤ 34359738367); scalar_tac
+            by_cases h6 : value ≤ 4398046511103#u64
+            · simp only [h6, ↓reduceIte]; step*
+              have h6' : u64ToUInt64 value ≤ 0x03ffffffffff := (ui64_le_iff value 0x03ffffffffff).2 (by show value.val ≤ 4398046511103; scalar_tac)
+              unfold specEncodeVarint; simp only [h1', h2', h3', h4', h5', h6', ↓reduceIte, List.length_cons, List.length_nil]
+              refine ⟨rfl, ?_⟩
+              change (out6.val.take 6).map u8ToUInt8 = _
+              rw [arr9_take_map_6, out6_post,
+                  arr9_get_set_ne _ 5#usize 0 _ (by decide) (by decide),
+                  arr9_get_set_ne _ 5#usize 1 _ (by decide) (by decide),
+                  arr9_get_set_ne _ 5#usize 2 _ (by decide) (by decide),
+                  arr9_get_set_ne _ 5#usize 3 _ (by decide) (by decide),
+                  arr9_get_set_ne _ 5#usize 4 _ (by decide) (by decide),
+                  arr9_get_set_eq _ 5#usize 5 _ (by decide) (by decide),
+                  out5_post,
+                  arr9_get_set_ne _ 4#usize 0 _ (by decide) (by decide),
+                  arr9_get_set_ne _ 4#usize 1 _ (by decide) (by decide),
+                  arr9_get_set_ne _ 4#usize 2 _ (by decide) (by decide),
+                  arr9_get_set_ne _ 4#usize 3 _ (by decide) (by decide),
+                  arr9_get_set_eq _ 4#usize 4 _ (by decide) (by decide),
+                  out4_post,
+                  arr9_get_set_ne _ 3#usize 0 _ (by decide) (by decide),
+                  arr9_get_set_ne _ 3#usize 1 _ (by decide) (by decide),
+                  arr9_get_set_ne _ 3#usize 2 _ (by decide) (by decide),
+                  arr9_get_set_eq _ 3#usize 3 _ (by decide) (by decide),
+                  out3_post,
+                  arr9_get_set_ne _ 2#usize 0 _ (by decide) (by decide),
+                  arr9_get_set_ne _ 2#usize 1 _ (by decide) (by decide),
+                  arr9_get_set_eq _ 2#usize 2 _ (by decide) (by decide),
+                  out2_post,
+                  arr9_get_set_ne _ 1#usize 0 _ (by decide) (by decide),
+                  arr9_get_set_eq _ 1#usize 1 _ (by decide) (by decide),
+                  out1_post, arr9_get_set_eq _ 0#usize 0 _ (by decide) (by decide)]
+              rw [spec_cont_byte_eq value 35 (by decide) i i1 i2 i3 i_post1 i1_post1 i2_post i3_post1,
+                  spec_cont_byte_eq value 28 (by decide) i4 i5 i6 i7 i4_post1 i5_post1 i6_post i7_post1,
+                  spec_cont_byte_eq value 21 (by decide) i8 i9 i10 i11 i8_post1 i9_post1 i10_post i11_post1,
+                  spec_cont_byte_eq value 14 (by decide) i12 i13 i14 i15 i12_post1 i13_post1 i14_post i15_post1,
+                  spec_cont_byte_eq value 7 (by decide) i16 i17 i18 i19 i16_post1 i17_post1 i18_post i19_post1,
+                  spec_last7_byte_eq value i20 i21 i20_post1 i21_post]
+            · simp only [h6, ↓reduceIte]
+              have h6' : ¬(u64ToUInt64 value ≤ 0x03ffffffffff) := by rw [u64ToUInt64, ui64_le_iff]; show ¬(value.val ≤ 4398046511103); scalar_tac
+              by_cases h7 : value ≤ 562949953421311#u64
+              · simp only [h7, ↓reduceIte]; step*
+                have h7' : u64ToUInt64 value ≤ 0x01ffffffffffff := (ui64_le_iff value 0x01ffffffffffff).2 (by show value.val ≤ 562949953421311; scalar_tac)
+                unfold specEncodeVarint; simp only [h1', h2', h3', h4', h5', h6', h7', ↓reduceIte, List.length_cons, List.length_nil]
+                refine ⟨rfl, ?_⟩
+                change (out7.val.take 7).map u8ToUInt8 = _
+                rw [arr9_take_map_7, out7_post,
+                    arr9_get_set_ne _ 6#usize 0 _ (by decide) (by decide),
+                    arr9_get_set_ne _ 6#usize 1 _ (by decide) (by decide),
+                    arr9_get_set_ne _ 6#usize 2 _ (by decide) (by decide),
+                    arr9_get_set_ne _ 6#usize 3 _ (by decide) (by decide),
+                    arr9_get_set_ne _ 6#usize 4 _ (by decide) (by decide),
+                    arr9_get_set_ne _ 6#usize 5 _ (by decide) (by decide),
+                    arr9_get_set_eq _ 6#usize 6 _ (by decide) (by decide),
+                    out6_post,
+                    arr9_get_set_ne _ 5#usize 0 _ (by decide) (by decide),
+                    arr9_get_set_ne _ 5#usize 1 _ (by decide) (by decide),
+                    arr9_get_set_ne _ 5#usize 2 _ (by decide) (by decide),
+                    arr9_get_set_ne _ 5#usize 3 _ (by decide) (by decide),
+                    arr9_get_set_ne _ 5#usize 4 _ (by decide) (by decide),
+                    arr9_get_set_eq _ 5#usize 5 _ (by decide) (by decide),
+                    out5_post,
+                    arr9_get_set_ne _ 4#usize 0 _ (by decide) (by decide),
+                    arr9_get_set_ne _ 4#usize 1 _ (by decide) (by decide),
+                    arr9_get_set_ne _ 4#usize 2 _ (by decide) (by decide),
+                    arr9_get_set_ne _ 4#usize 3 _ (by decide) (by decide),
+                    arr9_get_set_eq _ 4#usize 4 _ (by decide) (by decide),
+                    out4_post,
+                    arr9_get_set_ne _ 3#usize 0 _ (by decide) (by decide),
+                    arr9_get_set_ne _ 3#usize 1 _ (by decide) (by decide),
+                    arr9_get_set_ne _ 3#usize 2 _ (by decide) (by decide),
+                    arr9_get_set_eq _ 3#usize 3 _ (by decide) (by decide),
+                    out3_post,
+                    arr9_get_set_ne _ 2#usize 0 _ (by decide) (by decide),
+                    arr9_get_set_ne _ 2#usize 1 _ (by decide) (by decide),
+                    arr9_get_set_eq _ 2#usize 2 _ (by decide) (by decide),
+                    out2_post,
+                    arr9_get_set_ne _ 1#usize 0 _ (by decide) (by decide),
+                    arr9_get_set_eq _ 1#usize 1 _ (by decide) (by decide),
+                    out1_post, arr9_get_set_eq _ 0#usize 0 _ (by decide) (by decide)]
+                rw [spec_cont_byte_eq value 42 (by decide) i i1 i2 i3 i_post1 i1_post1 i2_post i3_post1,
+                    spec_cont_byte_eq value 35 (by decide) i4 i5 i6 i7 i4_post1 i5_post1 i6_post i7_post1,
+                    spec_cont_byte_eq value 28 (by decide) i8 i9 i10 i11 i8_post1 i9_post1 i10_post i11_post1,
+                    spec_cont_byte_eq value 21 (by decide) i12 i13 i14 i15 i12_post1 i13_post1 i14_post i15_post1,
+                    spec_cont_byte_eq value 14 (by decide) i16 i17 i18 i19 i16_post1 i17_post1 i18_post i19_post1,
+                    spec_cont_byte_eq value 7 (by decide) i20 i21 i22 i23 i20_post1 i21_post1 i22_post i23_post1,
+                    spec_last7_byte_eq value i24 i25 i24_post1 i25_post]
+              · simp only [h7, ↓reduceIte]
+                have h7' : ¬(u64ToUInt64 value ≤ 0x01ffffffffffff) := by rw [u64ToUInt64, ui64_le_iff]; show ¬(value.val ≤ 562949953421311); scalar_tac
+                by_cases h8 : value ≤ 72057594037927935#u64
+                · simp only [h8, ↓reduceIte]; step*
+                  have h8' : u64ToUInt64 value ≤ 0x00ffffffffffffff := (ui64_le_iff value 0x00ffffffffffffff).2 (by show value.val ≤ 72057594037927935; scalar_tac)
+                  unfold specEncodeVarint; simp only [h1', h2', h3', h4', h5', h6', h7', h8', ↓reduceIte, List.length_cons, List.length_nil]
+                  refine ⟨rfl, ?_⟩
+                  change (out8.val.take 8).map u8ToUInt8 = _
+                  rw [arr9_take_map_8, out8_post,
+                      arr9_get_set_ne _ 7#usize 0 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 7#usize 1 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 7#usize 2 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 7#usize 3 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 7#usize 4 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 7#usize 5 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 7#usize 6 _ (by decide) (by decide),
+                      arr9_get_set_eq _ 7#usize 7 _ (by decide) (by decide),
+                      out7_post,
+                      arr9_get_set_ne _ 6#usize 0 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 6#usize 1 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 6#usize 2 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 6#usize 3 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 6#usize 4 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 6#usize 5 _ (by decide) (by decide),
+                      arr9_get_set_eq _ 6#usize 6 _ (by decide) (by decide),
+                      out6_post,
+                      arr9_get_set_ne _ 5#usize 0 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 5#usize 1 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 5#usize 2 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 5#usize 3 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 5#usize 4 _ (by decide) (by decide),
+                      arr9_get_set_eq _ 5#usize 5 _ (by decide) (by decide),
+                      out5_post,
+                      arr9_get_set_ne _ 4#usize 0 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 4#usize 1 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 4#usize 2 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 4#usize 3 _ (by decide) (by decide),
+                      arr9_get_set_eq _ 4#usize 4 _ (by decide) (by decide),
+                      out4_post,
+                      arr9_get_set_ne _ 3#usize 0 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 3#usize 1 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 3#usize 2 _ (by decide) (by decide),
+                      arr9_get_set_eq _ 3#usize 3 _ (by decide) (by decide),
+                      out3_post,
+                      arr9_get_set_ne _ 2#usize 0 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 2#usize 1 _ (by decide) (by decide),
+                      arr9_get_set_eq _ 2#usize 2 _ (by decide) (by decide),
+                      out2_post,
+                      arr9_get_set_ne _ 1#usize 0 _ (by decide) (by decide),
+                      arr9_get_set_eq _ 1#usize 1 _ (by decide) (by decide),
+                      out1_post, arr9_get_set_eq _ 0#usize 0 _ (by decide) (by decide)]
+                  rw [spec_cont_byte_eq value 49 (by decide) i i1 i2 i3 i_post1 i1_post1 i2_post i3_post1,
+                      spec_cont_byte_eq value 42 (by decide) i4 i5 i6 i7 i4_post1 i5_post1 i6_post i7_post1,
+                      spec_cont_byte_eq value 35 (by decide) i8 i9 i10 i11 i8_post1 i9_post1 i10_post i11_post1,
+                      spec_cont_byte_eq value 28 (by decide) i12 i13 i14 i15 i12_post1 i13_post1 i14_post i15_post1,
+                      spec_cont_byte_eq value 21 (by decide) i16 i17 i18 i19 i16_post1 i17_post1 i18_post i19_post1,
+                      spec_cont_byte_eq value 14 (by decide) i20 i21 i22 i23 i20_post1 i21_post1 i22_post i23_post1,
+                      spec_cont_byte_eq value 7 (by decide) i24 i25 i26 i27 i24_post1 i25_post1 i26_post i27_post1,
+                      spec_last7_byte_eq value i28 i29 i28_post1 i29_post]
+                · simp only [h8, ↓reduceIte]; step*
+                  have h8' : ¬(u64ToUInt64 value ≤ 0x00ffffffffffffff) := by rw [u64ToUInt64, ui64_le_iff]; show ¬(value.val ≤ 72057594037927935); scalar_tac
+                  unfold specEncodeVarint; simp only [h1', h2', h3', h4', h5', h6', h7', h8', ↓reduceIte, List.length_cons, List.length_nil]
+                  refine ⟨rfl, ?_⟩
+                  change (out9.val.take 9).map u8ToUInt8 = _
+                  rw [arr9_take_map_9, out9_post,
+                      arr9_get_set_ne _ 8#usize 0 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 8#usize 1 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 8#usize 2 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 8#usize 3 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 8#usize 4 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 8#usize 5 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 8#usize 6 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 8#usize 7 _ (by decide) (by decide),
+                      arr9_get_set_eq _ 8#usize 8 _ (by decide) (by decide),
+                      out8_post,
+                      arr9_get_set_ne _ 7#usize 0 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 7#usize 1 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 7#usize 2 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 7#usize 3 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 7#usize 4 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 7#usize 5 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 7#usize 6 _ (by decide) (by decide),
+                      arr9_get_set_eq _ 7#usize 7 _ (by decide) (by decide),
+                      out7_post,
+                      arr9_get_set_ne _ 6#usize 0 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 6#usize 1 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 6#usize 2 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 6#usize 3 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 6#usize 4 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 6#usize 5 _ (by decide) (by decide),
+                      arr9_get_set_eq _ 6#usize 6 _ (by decide) (by decide),
+                      out6_post,
+                      arr9_get_set_ne _ 5#usize 0 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 5#usize 1 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 5#usize 2 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 5#usize 3 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 5#usize 4 _ (by decide) (by decide),
+                      arr9_get_set_eq _ 5#usize 5 _ (by decide) (by decide),
+                      out5_post,
+                      arr9_get_set_ne _ 4#usize 0 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 4#usize 1 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 4#usize 2 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 4#usize 3 _ (by decide) (by decide),
+                      arr9_get_set_eq _ 4#usize 4 _ (by decide) (by decide),
+                      out4_post,
+                      arr9_get_set_ne _ 3#usize 0 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 3#usize 1 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 3#usize 2 _ (by decide) (by decide),
+                      arr9_get_set_eq _ 3#usize 3 _ (by decide) (by decide),
+                      out3_post,
+                      arr9_get_set_ne _ 2#usize 0 _ (by decide) (by decide),
+                      arr9_get_set_ne _ 2#usize 1 _ (by decide) (by decide),
+                      arr9_get_set_eq _ 2#usize 2 _ (by decide) (by decide),
+                      out2_post,
+                      arr9_get_set_ne _ 1#usize 0 _ (by decide) (by decide),
+                      arr9_get_set_eq _ 1#usize 1 _ (by decide) (by decide),
+                      out1_post, arr9_get_set_eq _ 0#usize 0 _ (by decide) (by decide)]
+                  rw [spec_cont_byte_eq value 57 (by decide) i i1 i2 i3 i_post1 i1_post1 i2_post i3_post1,
+                      spec_cont_byte_eq value 50 (by decide) i4 i5 i6 i7 i4_post1 i5_post1 i6_post i7_post1,
+                      spec_cont_byte_eq value 43 (by decide) i8 i9 i10 i11 i8_post1 i9_post1 i10_post i11_post1,
+                      spec_cont_byte_eq value 36 (by decide) i12 i13 i14 i15 i12_post1 i13_post1 i14_post i15_post1,
+                      spec_cont_byte_eq value 29 (by decide) i16 i17 i18 i19 i16_post1 i17_post1 i18_post i19_post1,
+                      spec_cont_byte_eq value 22 (by decide) i20 i21 i22 i23 i20_post1 i21_post1 i22_post i23_post1,
+                      spec_cont_byte_eq value 15 (by decide) i24 i25 i26 i27 i24_post1 i25_post1 i26_post i27_post1,
+                      spec_cont_byte_eq value 8 (by decide) i28 i29 i30 i31 i28_post1 i29_post1 i30_post i31_post1,
+                      spec_last8_byte_eq value i32 i33 i32_post1 i33_post]
+
+private theorem specDecodeVarintAux_nil_of_len (idx : Nat) (acc : UInt64) (bs : List UInt8)
+    (h : bs.length = 0) : specDecodeVarintAux idx acc bs = none := by
+  cases bs with
+  | nil => rfl
+  | cons _ _ => simp at h
+
+private theorem specDecodeVarintAux_drop_nil (idx : Nat) (acc : UInt64) (bs : List UInt8)
+    (h : bs.length ≤ idx) : specDecodeVarintAux idx acc (bs.drop idx) = none := by
+  apply specDecodeVarintAux_nil_of_len
+  simp [h]
+
+private theorem specDecodeVarintAux_step_lt8 (idx : Nat) (hidx : idx < 8) (acc : UInt64)
+    (bs : List UInt8) (h : idx < bs.length) :
+    specDecodeVarintAux idx acc (bs.drop idx) =
+      let b := bs[idx]'h
+      let acc' := (acc <<< 7) ||| (b &&& 0x7f).toUInt64
+      if b < 0x80 then some (acc', idx + 1)
+      else specDecodeVarintAux (idx + 1) acc' (bs.drop (idx + 1)) := by
+  have hcons : bs.drop idx = (bs[idx]'h) :: bs.drop (idx + 1) := List.drop_eq_getElem_cons h
+  rw [hcons]
+  match idx, hidx with
+  | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ => rfl
+
+private theorem specDecodeVarintAux_step8 (acc : UInt64) (bs : List UInt8) (h : 8 < bs.length) :
+    specDecodeVarintAux 8 acc (bs.drop 8) =
+      some ((acc <<< 8) ||| (bs[8]'h).toUInt64, 9) := by
+  have hcons : bs.drop 8 = (bs[8]'h) :: bs.drop 9 := List.drop_eq_getElem_cons h
+  rw [hcons]
+  rfl
+
+private theorem u8_lt_128_iff (b : Std.U8) : (u8ToUInt8 b < 0x80) ↔ (b < 128#u8) := by
+  change (b.bv.toNat < 128) ↔ (b.bv.toNat < 128)
+  rfl
+
+private theorem specDecodeVarintAux_lt (idx : Nat) (hidx : idx < 8) (acc : UInt64)
+    (bs : List UInt8) (h : idx < bs.length) (b : Std.U8)
+    (hb : bs[idx]'h = u8ToUInt8 b) (hlt : b < 128#u8) :
+    specDecodeVarintAux idx acc (bs.drop idx) =
+      some ((acc <<< 7) ||| (u8ToUInt8 b &&& 0x7f).toUInt64, idx + 1) := by
+  rw [specDecodeVarintAux_step_lt8 idx hidx acc bs h]
+  have hlt' : u8ToUInt8 b < 0x80 := (u8_lt_128_iff b).2 hlt
+  simp only [hb, hlt', ↓reduceIte]
+
+private theorem specDecodeVarintAux_ge (idx : Nat) (hidx : idx < 8) (acc : UInt64)
+    (bs : List UInt8) (h : idx < bs.length) (b : Std.U8)
+    (hb : bs[idx]'h = u8ToUInt8 b) (hge : ¬(b < 128#u8)) :
+    specDecodeVarintAux idx acc (bs.drop idx) =
+      specDecodeVarintAux (idx + 1) ((acc <<< 7) ||| (u8ToUInt8 b &&& 0x7f).toUInt64) (bs.drop (idx + 1)) := by
+  rw [specDecodeVarintAux_step_lt8 idx hidx acc bs h]
+  have hge' : ¬(u8ToUInt8 b < 0x80) := by rw [u8_lt_128_iff]; exact hge
+  simp only [hb, hge', ↓reduceIte]
+
+private theorem u64_step0_bv (b m : Std.U8) (acc0 : Std.U64)
+    (hm : m.bv = b.bv &&& 127#8) (ha : acc0 = UScalar.cast .U64 m) :
+    (((0 : UInt64) <<< 7) ||| (u8ToUInt8 b &&& 0x7f).toUInt64) = u64ToUInt64 acc0 := by
+  apply UInt64.eq_of_toBitVec_eq
+  have h0 : ((0 : UInt64) <<< 7).toBitVec = 0#64 := by decide
+  rw [UInt64.toBitVec_or, h0, BitVec.zero_or, ha]
+  change (b.bv &&& 127#8).setWidth 64 = m.bv.setWidth 64
+  rw [hm]
+
+private theorem u64_step0_lt_bv (b : Std.U8) (r : Std.U64)
+    (hb : b < 128#u8) (hr : r = UScalar.cast .U64 b) :
+    u64ToUInt64 r = (((0 : UInt64) <<< 7) ||| (u8ToUInt8 b &&& 0x7f).toUInt64) := by
+  apply UInt64.eq_of_toBitVec_eq
+  have h0 : ((0 : UInt64) <<< 7).toBitVec = 0#64 := by decide
+  rw [UInt64.toBitVec_or, h0, BitVec.zero_or, hr]
+  apply BitVec.eq_of_toNat_eq
+  change (UScalar.cast .U64 b).val = (u8ToUInt8 b &&& 0x7f).toUInt64.toNat
+  rw [u8_cast_u64_val]
+  have hmod : (u8ToUInt8 b &&& 0x7f).toUInt64.toNat = b.val % 128 := by
+    change ((b.bv &&& 127#8).setWidth 64).toNat = b.bv.toNat % 128
+    rw [BitVec.toNat_setWidth, bv8_and_127_toNat]
+    omega
+  rw [hmod]
+  have hlt : b.val < 128 := by scalar_tac
+  omega
+
+private theorem u64_step7_bv (acc s d acc' : Std.U64) (b m : Std.U8)
+    (hs : s.bv = acc.bv <<< 7)
+    (hm : m.bv = b.bv &&& 127#8)
+    (hd : d = UScalar.cast .U64 m)
+    (ha : acc'.bv = s.bv ||| d.bv) :
+    ((u64ToUInt64 acc <<< 7) ||| (u8ToUInt8 b &&& 0x7f).toUInt64) = u64ToUInt64 acc' := by
+  apply UInt64.eq_of_toBitVec_eq
+  change (acc.bv <<< 7 ||| (b.bv &&& 127#8).setWidth 64) = acc'.bv
+  rw [ha, hs, hd]
+  change (acc.bv <<< 7 ||| (b.bv &&& 127#8).setWidth 64) = (acc.bv <<< 7 ||| m.bv.setWidth 64)
+  rw [hm]
+
+private theorem u64_step8_bv (acc s d acc' : Std.U64) (b : Std.U8)
+    (hs : s.bv = acc.bv <<< 8)
+    (hd : d = UScalar.cast .U64 b)
+    (ha : acc'.bv = s.bv ||| d.bv) :
+    u64ToUInt64 acc' = ((u64ToUInt64 acc <<< 8) ||| (u8ToUInt8 b).toUInt64) := by
+  apply UInt64.eq_of_toBitVec_eq
+  change acc'.bv = (acc.bv <<< 8 ||| b.bv.setWidth 64)
+  rw [ha, hs, hd]
+  rfl
+
+set_option maxHeartbeats 1200000 in
+/-- Exact semantic refinement of Aeneas-generated `decode_varint` against
+    human-owned `VSqlite.Specs.specDecodeVarint` on EVERY `&[u8]` slice:
+    - Returns `Err UnexpectedEof` iff `specDecodeVarint` returns `none`.
+    - Returns `Ok (v, n)` iff `specDecodeVarint` returns `some (v, n)`. -/
+theorem decode_varint_refines_spec (input : Slice Std.U8) :
+    decode_varint input ⦃ r =>
+      match specDecodeVarint (input.val.map u8ToUInt8) with
+      | none => r = core.result.Result.Err Error.UnexpectedEof
+      | some (v, n) => ∃ v' n', r = core.result.Result.Ok (v', n') ∧ u64ToUInt64 v' = v ∧ n'.val = n ⦄ := by
+  let bs := input.val.map u8ToUInt8
+  have hlen : bs.length = input.val.length := List.length_map _
+  have hget : ∀ (k : Nat) (hk : k < input.val.length) (b : Std.U8),
+      b = input.val[k]'hk → bs[k]'(by omega) = u8ToUInt8 b := fun k hk b hb => by
+    simp [bs, hb]
+  change decode_varint input ⦃ r =>
+    match specDecodeVarintAux 0 0 (bs.drop 0) with
+    | none => r = core.result.Result.Err Error.UnexpectedEof
+    | some (v, n) => ∃ v' n', r = core.result.Result.Ok (v', n') ∧ u64ToUInt64 v' = v ∧ n'.val = n ⦄
+  unfold decode_varint
+  step*
+  -- 18 leaf goals (9 EOF + 9 Ok); each steps `specDecodeVarintAux` along the exact taken branch.
+  · have hl : bs.length ≤ 0 := by scalar_tac
+    rw [specDecodeVarintAux_drop_nil 0 0 bs hl]; trivial
+  · have hl : 0 < input.val.length := by scalar_tac
+    rw [specDecodeVarintAux_lt 0 (by decide) 0 bs (by omega) b0 (hget 0 hl b0 b0_post) (by assumption)]
+    exact ⟨i, 1#usize, rfl, u64_step0_lt_bv b0 i (by assumption) i_post, rfl⟩
+  · have hl : 0 < input.val.length ∧ bs.length ≤ 1 := ⟨by scalar_tac, by scalar_tac⟩
+    rw [specDecodeVarintAux_ge 0 (by decide) 0 bs (by omega) b0 (hget 0 hl.1 b0 b0_post) (by assumption),
+        specDecodeVarintAux_drop_nil 1 _ bs hl.2]; trivial
+  · have hl : 1 < input.val.length := by scalar_tac
+    rw [specDecodeVarintAux_ge 0 (by decide) 0 bs (by omega) b0 (hget 0 (by omega) b0 b0_post) (by assumption),
+        u64_step0_bv b0 i acc0 i_post1 acc0_post,
+        specDecodeVarintAux_lt 1 (by decide) _ bs (by omega) b1 (hget 1 hl b1 b1_post) (by assumption)]
+    exact ⟨acc1, 2#usize, rfl, (u64_step7_bv acc0 i1 i3 acc1 b1 i2 i1_post1 i2_post1 i3_post acc1_post1).symm, rfl⟩
+  · have hl : 1 < input.val.length ∧ bs.length ≤ 2 := ⟨by scalar_tac, by scalar_tac⟩
+    rw [specDecodeVarintAux_ge 0 (by decide) 0 bs (by omega) b0 (hget 0 (by omega) b0 b0_post) (by assumption),
+        specDecodeVarintAux_ge 1 (by decide) _ bs (by omega) b1 (hget 1 hl.1 b1 b1_post) (by assumption),
+        specDecodeVarintAux_drop_nil 2 _ bs hl.2]; trivial
+  · have hl : 2 < input.val.length := by scalar_tac
+    rw [specDecodeVarintAux_ge 0 (by decide) 0 bs (by omega) b0 (hget 0 (by omega) b0 b0_post) (by assumption),
+        u64_step0_bv b0 i acc0 i_post1 acc0_post,
+        specDecodeVarintAux_ge 1 (by decide) _ bs (by omega) b1 (hget 1 (by omega) b1 b1_post) (by assumption),
+        u64_step7_bv acc0 i1 i3 acc1 b1 i2 i1_post1 i2_post1 i3_post acc1_post1,
+        specDecodeVarintAux_lt 2 (by decide) _ bs (by omega) b2 (hget 2 hl b2 b2_post) (by assumption)]
+    exact ⟨acc2, 3#usize, rfl, (u64_step7_bv acc1 i4 i6 acc2 b2 i5 i4_post1 i5_post1 i6_post acc2_post1).symm, rfl⟩
+  · have hl : 2 < input.val.length ∧ bs.length ≤ 3 := ⟨by scalar_tac, by scalar_tac⟩
+    rw [specDecodeVarintAux_ge 0 (by decide) 0 bs (by omega) b0 (hget 0 (by omega) b0 b0_post) (by assumption),
+        specDecodeVarintAux_ge 1 (by decide) _ bs (by omega) b1 (hget 1 (by omega) b1 b1_post) (by assumption),
+        specDecodeVarintAux_ge 2 (by decide) _ bs (by omega) b2 (hget 2 hl.1 b2 b2_post) (by assumption),
+        specDecodeVarintAux_drop_nil 3 _ bs hl.2]; trivial
+  · have hl : 3 < input.val.length := by scalar_tac
+    rw [specDecodeVarintAux_ge 0 (by decide) 0 bs (by omega) b0 (hget 0 (by omega) b0 b0_post) (by assumption),
+        u64_step0_bv b0 i acc0 i_post1 acc0_post,
+        specDecodeVarintAux_ge 1 (by decide) _ bs (by omega) b1 (hget 1 (by omega) b1 b1_post) (by assumption),
+        u64_step7_bv acc0 i1 i3 acc1 b1 i2 i1_post1 i2_post1 i3_post acc1_post1,
+        specDecodeVarintAux_ge 2 (by decide) _ bs (by omega) b2 (hget 2 (by omega) b2 b2_post) (by assumption),
+        u64_step7_bv acc1 i4 i6 acc2 b2 i5 i4_post1 i5_post1 i6_post acc2_post1,
+        specDecodeVarintAux_lt 3 (by decide) _ bs (by omega) b3 (hget 3 hl b3 b3_post) (by assumption)]
+    exact ⟨acc3, 4#usize, rfl, (u64_step7_bv acc2 i7 i9 acc3 b3 i8 i7_post1 i8_post1 i9_post acc3_post1).symm, rfl⟩
+  · have hl : 3 < input.val.length ∧ bs.length ≤ 4 := ⟨by scalar_tac, by scalar_tac⟩
+    rw [specDecodeVarintAux_ge 0 (by decide) 0 bs (by omega) b0 (hget 0 (by omega) b0 b0_post) (by assumption),
+        specDecodeVarintAux_ge 1 (by decide) _ bs (by omega) b1 (hget 1 (by omega) b1 b1_post) (by assumption),
+        specDecodeVarintAux_ge 2 (by decide) _ bs (by omega) b2 (hget 2 (by omega) b2 b2_post) (by assumption),
+        specDecodeVarintAux_ge 3 (by decide) _ bs (by omega) b3 (hget 3 hl.1 b3 b3_post) (by assumption),
+        specDecodeVarintAux_drop_nil 4 _ bs hl.2]; trivial
+  · have hl : 4 < input.val.length := by scalar_tac
+    rw [specDecodeVarintAux_ge 0 (by decide) 0 bs (by omega) b0 (hget 0 (by omega) b0 b0_post) (by assumption),
+        u64_step0_bv b0 i acc0 i_post1 acc0_post,
+        specDecodeVarintAux_ge 1 (by decide) _ bs (by omega) b1 (hget 1 (by omega) b1 b1_post) (by assumption),
+        u64_step7_bv acc0 i1 i3 acc1 b1 i2 i1_post1 i2_post1 i3_post acc1_post1,
+        specDecodeVarintAux_ge 2 (by decide) _ bs (by omega) b2 (hget 2 (by omega) b2 b2_post) (by assumption),
+        u64_step7_bv acc1 i4 i6 acc2 b2 i5 i4_post1 i5_post1 i6_post acc2_post1,
+        specDecodeVarintAux_ge 3 (by decide) _ bs (by omega) b3 (hget 3 (by omega) b3 b3_post) (by assumption),
+        u64_step7_bv acc2 i7 i9 acc3 b3 i8 i7_post1 i8_post1 i9_post acc3_post1,
+        specDecodeVarintAux_lt 4 (by decide) _ bs (by omega) b4 (hget 4 hl b4 b4_post) (by assumption)]
+    exact ⟨acc4, 5#usize, rfl, (u64_step7_bv acc3 i10 i12 acc4 b4 i11 i10_post1 i11_post1 i12_post acc4_post1).symm, rfl⟩
+  · have hl : 4 < input.val.length ∧ bs.length ≤ 5 := ⟨by scalar_tac, by scalar_tac⟩
+    rw [specDecodeVarintAux_ge 0 (by decide) 0 bs (by omega) b0 (hget 0 (by omega) b0 b0_post) (by assumption),
+        specDecodeVarintAux_ge 1 (by decide) _ bs (by omega) b1 (hget 1 (by omega) b1 b1_post) (by assumption),
+        specDecodeVarintAux_ge 2 (by decide) _ bs (by omega) b2 (hget 2 (by omega) b2 b2_post) (by assumption),
+        specDecodeVarintAux_ge 3 (by decide) _ bs (by omega) b3 (hget 3 (by omega) b3 b3_post) (by assumption),
+        specDecodeVarintAux_ge 4 (by decide) _ bs (by omega) b4 (hget 4 hl.1 b4 b4_post) (by assumption),
+        specDecodeVarintAux_drop_nil 5 _ bs hl.2]; trivial
+  · have hl : 5 < input.val.length := by scalar_tac
+    rw [specDecodeVarintAux_ge 0 (by decide) 0 bs (by omega) b0 (hget 0 (by omega) b0 b0_post) (by assumption),
+        u64_step0_bv b0 i acc0 i_post1 acc0_post,
+        specDecodeVarintAux_ge 1 (by decide) _ bs (by omega) b1 (hget 1 (by omega) b1 b1_post) (by assumption),
+        u64_step7_bv acc0 i1 i3 acc1 b1 i2 i1_post1 i2_post1 i3_post acc1_post1,
+        specDecodeVarintAux_ge 2 (by decide) _ bs (by omega) b2 (hget 2 (by omega) b2 b2_post) (by assumption),
+        u64_step7_bv acc1 i4 i6 acc2 b2 i5 i4_post1 i5_post1 i6_post acc2_post1,
+        specDecodeVarintAux_ge 3 (by decide) _ bs (by omega) b3 (hget 3 (by omega) b3 b3_post) (by assumption),
+        u64_step7_bv acc2 i7 i9 acc3 b3 i8 i7_post1 i8_post1 i9_post acc3_post1,
+        specDecodeVarintAux_ge 4 (by decide) _ bs (by omega) b4 (hget 4 (by omega) b4 b4_post) (by assumption),
+        u64_step7_bv acc3 i10 i12 acc4 b4 i11 i10_post1 i11_post1 i12_post acc4_post1,
+        specDecodeVarintAux_lt 5 (by decide) _ bs (by omega) b5 (hget 5 hl b5 b5_post) (by assumption)]
+    exact ⟨acc5, 6#usize, rfl, (u64_step7_bv acc4 i13 i15 acc5 b5 i14 i13_post1 i14_post1 i15_post acc5_post1).symm, rfl⟩
+  · have hl : 5 < input.val.length ∧ bs.length ≤ 6 := ⟨by scalar_tac, by scalar_tac⟩
+    rw [specDecodeVarintAux_ge 0 (by decide) 0 bs (by omega) b0 (hget 0 (by omega) b0 b0_post) (by assumption),
+        specDecodeVarintAux_ge 1 (by decide) _ bs (by omega) b1 (hget 1 (by omega) b1 b1_post) (by assumption),
+        specDecodeVarintAux_ge 2 (by decide) _ bs (by omega) b2 (hget 2 (by omega) b2 b2_post) (by assumption),
+        specDecodeVarintAux_ge 3 (by decide) _ bs (by omega) b3 (hget 3 (by omega) b3 b3_post) (by assumption),
+        specDecodeVarintAux_ge 4 (by decide) _ bs (by omega) b4 (hget 4 (by omega) b4 b4_post) (by assumption),
+        specDecodeVarintAux_ge 5 (by decide) _ bs (by omega) b5 (hget 5 hl.1 b5 b5_post) (by assumption),
+        specDecodeVarintAux_drop_nil 6 _ bs hl.2]; trivial
+  · have hl : 6 < input.val.length := by scalar_tac
+    rw [specDecodeVarintAux_ge 0 (by decide) 0 bs (by omega) b0 (hget 0 (by omega) b0 b0_post) (by assumption),
+        u64_step0_bv b0 i acc0 i_post1 acc0_post,
+        specDecodeVarintAux_ge 1 (by decide) _ bs (by omega) b1 (hget 1 (by omega) b1 b1_post) (by assumption),
+        u64_step7_bv acc0 i1 i3 acc1 b1 i2 i1_post1 i2_post1 i3_post acc1_post1,
+        specDecodeVarintAux_ge 2 (by decide) _ bs (by omega) b2 (hget 2 (by omega) b2 b2_post) (by assumption),
+        u64_step7_bv acc1 i4 i6 acc2 b2 i5 i4_post1 i5_post1 i6_post acc2_post1,
+        specDecodeVarintAux_ge 3 (by decide) _ bs (by omega) b3 (hget 3 (by omega) b3 b3_post) (by assumption),
+        u64_step7_bv acc2 i7 i9 acc3 b3 i8 i7_post1 i8_post1 i9_post acc3_post1,
+        specDecodeVarintAux_ge 4 (by decide) _ bs (by omega) b4 (hget 4 (by omega) b4 b4_post) (by assumption),
+        u64_step7_bv acc3 i10 i12 acc4 b4 i11 i10_post1 i11_post1 i12_post acc4_post1,
+        specDecodeVarintAux_ge 5 (by decide) _ bs (by omega) b5 (hget 5 (by omega) b5 b5_post) (by assumption),
+        u64_step7_bv acc4 i13 i15 acc5 b5 i14 i13_post1 i14_post1 i15_post acc5_post1,
+        specDecodeVarintAux_lt 6 (by decide) _ bs (by omega) b6 (hget 6 hl b6 b6_post) (by assumption)]
+    exact ⟨acc6, 7#usize, rfl, (u64_step7_bv acc5 i16 i18 acc6 b6 i17 i16_post1 i17_post1 i18_post acc6_post1).symm, rfl⟩
+  · have hl : 6 < input.val.length ∧ bs.length ≤ 7 := ⟨by scalar_tac, by scalar_tac⟩
+    rw [specDecodeVarintAux_ge 0 (by decide) 0 bs (by omega) b0 (hget 0 (by omega) b0 b0_post) (by assumption),
+        specDecodeVarintAux_ge 1 (by decide) _ bs (by omega) b1 (hget 1 (by omega) b1 b1_post) (by assumption),
+        specDecodeVarintAux_ge 2 (by decide) _ bs (by omega) b2 (hget 2 (by omega) b2 b2_post) (by assumption),
+        specDecodeVarintAux_ge 3 (by decide) _ bs (by omega) b3 (hget 3 (by omega) b3 b3_post) (by assumption),
+        specDecodeVarintAux_ge 4 (by decide) _ bs (by omega) b4 (hget 4 (by omega) b4 b4_post) (by assumption),
+        specDecodeVarintAux_ge 5 (by decide) _ bs (by omega) b5 (hget 5 (by omega) b5 b5_post) (by assumption),
+        specDecodeVarintAux_ge 6 (by decide) _ bs (by omega) b6 (hget 6 hl.1 b6 b6_post) (by assumption),
+        specDecodeVarintAux_drop_nil 7 _ bs hl.2]; trivial
+  · have hl : 7 < input.val.length := by scalar_tac
+    rw [specDecodeVarintAux_ge 0 (by decide) 0 bs (by omega) b0 (hget 0 (by omega) b0 b0_post) (by assumption),
+        u64_step0_bv b0 i acc0 i_post1 acc0_post,
+        specDecodeVarintAux_ge 1 (by decide) _ bs (by omega) b1 (hget 1 (by omega) b1 b1_post) (by assumption),
+        u64_step7_bv acc0 i1 i3 acc1 b1 i2 i1_post1 i2_post1 i3_post acc1_post1,
+        specDecodeVarintAux_ge 2 (by decide) _ bs (by omega) b2 (hget 2 (by omega) b2 b2_post) (by assumption),
+        u64_step7_bv acc1 i4 i6 acc2 b2 i5 i4_post1 i5_post1 i6_post acc2_post1,
+        specDecodeVarintAux_ge 3 (by decide) _ bs (by omega) b3 (hget 3 (by omega) b3 b3_post) (by assumption),
+        u64_step7_bv acc2 i7 i9 acc3 b3 i8 i7_post1 i8_post1 i9_post acc3_post1,
+        specDecodeVarintAux_ge 4 (by decide) _ bs (by omega) b4 (hget 4 (by omega) b4 b4_post) (by assumption),
+        u64_step7_bv acc3 i10 i12 acc4 b4 i11 i10_post1 i11_post1 i12_post acc4_post1,
+        specDecodeVarintAux_ge 5 (by decide) _ bs (by omega) b5 (hget 5 (by omega) b5 b5_post) (by assumption),
+        u64_step7_bv acc4 i13 i15 acc5 b5 i14 i13_post1 i14_post1 i15_post acc5_post1,
+        specDecodeVarintAux_ge 6 (by decide) _ bs (by omega) b6 (hget 6 (by omega) b6 b6_post) (by assumption),
+        u64_step7_bv acc5 i16 i18 acc6 b6 i17 i16_post1 i17_post1 i18_post acc6_post1,
+        specDecodeVarintAux_lt 7 (by decide) _ bs (by omega) b7 (hget 7 hl b7 b7_post) (by assumption)]
+    exact ⟨acc7, 8#usize, rfl, (u64_step7_bv acc6 i19 i21 acc7 b7 i20 i19_post1 i20_post1 i21_post acc7_post1).symm, rfl⟩
+  · have hl : 7 < input.val.length ∧ bs.length ≤ 8 := ⟨by scalar_tac, by scalar_tac⟩
+    rw [specDecodeVarintAux_ge 0 (by decide) 0 bs (by omega) b0 (hget 0 (by omega) b0 b0_post) (by assumption),
+        specDecodeVarintAux_ge 1 (by decide) _ bs (by omega) b1 (hget 1 (by omega) b1 b1_post) (by assumption),
+        specDecodeVarintAux_ge 2 (by decide) _ bs (by omega) b2 (hget 2 (by omega) b2 b2_post) (by assumption),
+        specDecodeVarintAux_ge 3 (by decide) _ bs (by omega) b3 (hget 3 (by omega) b3 b3_post) (by assumption),
+        specDecodeVarintAux_ge 4 (by decide) _ bs (by omega) b4 (hget 4 (by omega) b4 b4_post) (by assumption),
+        specDecodeVarintAux_ge 5 (by decide) _ bs (by omega) b5 (hget 5 (by omega) b5 b5_post) (by assumption),
+        specDecodeVarintAux_ge 6 (by decide) _ bs (by omega) b6 (hget 6 (by omega) b6 b6_post) (by assumption),
+        specDecodeVarintAux_ge 7 (by decide) _ bs (by omega) b7 (hget 7 hl.1 b7 b7_post) (by assumption),
+        specDecodeVarintAux_drop_nil 8 _ bs hl.2]; trivial
+  · have hl : 8 < input.val.length := by scalar_tac
+    rw [specDecodeVarintAux_ge 0 (by decide) 0 bs (by omega) b0 (hget 0 (by omega) b0 b0_post) (by assumption),
+        u64_step0_bv b0 i acc0 i_post1 acc0_post,
+        specDecodeVarintAux_ge 1 (by decide) _ bs (by omega) b1 (hget 1 (by omega) b1 b1_post) (by assumption),
+        u64_step7_bv acc0 i1 i3 acc1 b1 i2 i1_post1 i2_post1 i3_post acc1_post1,
+        specDecodeVarintAux_ge 2 (by decide) _ bs (by omega) b2 (hget 2 (by omega) b2 b2_post) (by assumption),
+        u64_step7_bv acc1 i4 i6 acc2 b2 i5 i4_post1 i5_post1 i6_post acc2_post1,
+        specDecodeVarintAux_ge 3 (by decide) _ bs (by omega) b3 (hget 3 (by omega) b3 b3_post) (by assumption),
+        u64_step7_bv acc2 i7 i9 acc3 b3 i8 i7_post1 i8_post1 i9_post acc3_post1,
+        specDecodeVarintAux_ge 4 (by decide) _ bs (by omega) b4 (hget 4 (by omega) b4 b4_post) (by assumption),
+        u64_step7_bv acc3 i10 i12 acc4 b4 i11 i10_post1 i11_post1 i12_post acc4_post1,
+        specDecodeVarintAux_ge 5 (by decide) _ bs (by omega) b5 (hget 5 (by omega) b5 b5_post) (by assumption),
+        u64_step7_bv acc4 i13 i15 acc5 b5 i14 i13_post1 i14_post1 i15_post acc5_post1,
+        specDecodeVarintAux_ge 6 (by decide) _ bs (by omega) b6 (hget 6 (by omega) b6 b6_post) (by assumption),
+        u64_step7_bv acc5 i16 i18 acc6 b6 i17 i16_post1 i17_post1 i18_post acc6_post1,
+        specDecodeVarintAux_ge 7 (by decide) _ bs (by omega) b7 (hget 7 (by omega) b7 b7_post) (by assumption),
+        u64_step7_bv acc6 i19 i21 acc7 b7 i20 i19_post1 i20_post1 i21_post acc7_post1,
+        specDecodeVarintAux_step8 _ bs (by omega),
+        hget 8 hl b8 b8_post]
+    exact ⟨acc8, 9#usize, rfl, u64_step8_bv acc7 i22 i23 acc8 b8 i22_post1 i23_post acc8_post1, rfl⟩
+
 end VSqlite.Proofs.Varint

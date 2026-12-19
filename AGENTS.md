@@ -46,7 +46,7 @@ Every PR and commit must pass:
 1. `cargo test --workspace`
 2. `lake build` (Lean 4 type-checking and kernel verification of `Specs` and `Proofs`)
 3. `./ci/audit.sh` (anti-cheating static audit + test execution + Verification Receipt generation)
-4. *(Phase 0.2+)* Differential testing against upstream C `sqlite3` and Rust→Lean translation (`Charon`/`Aeneas` or `hax`) freshness checks.
+4. *(Phase 0.2+)* Differential testing against upstream C `sqlite3` and reproducible Rust→Lean translation freshness (`./ci/regen_aeneas.sh --check`, pinned to Rust `nightly-2026-11-25`, Aeneas `ab0f2177190919e93e9ad19ede397c239ab229eb`, Lean `v4.36.0`; regenerate via `./ci/regen_aeneas.sh`).
 
 ---
 

@@ -53,172 +53,6 @@ structure header.DatabaseHeader where
   version_valid_for : Std.U32
   sqlite_version_number : Std.U32
 
-/-- [vsqlite_core::header::{impl core::fmt::Debug for vsqlite_core::header::DatabaseHeader}::fmt]:
-    Source: 'crates/vsqlite-core/src/header.rs', lines 15:9-15:14
-    Visibility: public -/
-def header.DatabaseHeader.Insts.CoreFmtDebug.fmt
-  (self : header.DatabaseHeader) (f : core.fmt.Formatter) :
-  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
-  := do
-  let dyn := Dyn.mk _ core.fmt.DebugU32 self.page_size
-  let dyn1 := Dyn.mk _ core.fmt.DebugU8 self.write_version
-  let dyn2 := Dyn.mk _ core.fmt.DebugU8 self.read_version
-  let dyn3 := Dyn.mk _ core.fmt.DebugU8 self.reserved_space
-  let dyn4 := Dyn.mk _ core.fmt.DebugU32 self.file_change_counter
-  let dyn5 := Dyn.mk _ core.fmt.DebugU32 self.database_size_pages
-  let dyn6 := Dyn.mk _ core.fmt.DebugU32 self.first_freelist_trunk_page
-  let dyn7 := Dyn.mk _ core.fmt.DebugU32 self.total_freelist_pages
-  let dyn8 := Dyn.mk _ core.fmt.DebugU32 self.schema_cookie
-  let dyn9 := Dyn.mk _ core.fmt.DebugU32 self.schema_format
-  let dyn10 := Dyn.mk _ core.fmt.DebugU32 self.default_page_cache_size
-  let dyn11 := Dyn.mk _ core.fmt.DebugU32 self.largest_root_btree_page
-  let dyn12 := Dyn.mk _ core.fmt.DebugU32 self.text_encoding
-  let dyn13 := Dyn.mk _ core.fmt.DebugU32 self.user_version
-  let dyn14 := Dyn.mk _ core.fmt.DebugU32 self.incremental_vacuum_mode
-  let dyn15 := Dyn.mk _ core.fmt.DebugU32 self.application_id
-  let dyn16 := Dyn.mk _ core.fmt.DebugU32 self.version_valid_for
-  let dyn17 :=
-    Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU32)
-      self.sqlite_version_number
-  let s :=
-    Array.to_slice
-      (Array.make 18#usize [
-        dyn, dyn1, dyn2, dyn3, dyn4, dyn5, dyn6, dyn7, dyn8, dyn9, dyn10,
-        dyn11, dyn12, dyn13, dyn14, dyn15, dyn16, dyn17
-        ])
-  core.fmt.Formatter.debug_struct_fields_finish f (toStr
-    "DatabaseHeader page_size write_version read_version reserved_space file_change_counter database_size_pages first_freelist_trunk_page total_freelist_pages schema_cookie schema_format default_page_cache_size largest_root_btree_page text_encoding user_version incremental_vacuum_mode application_id version_valid_for sqlite_version_number")
-    s
-
-/-- Trait implementation: [vsqlite_core::header::{impl core::fmt::Debug for vsqlite_core::header::DatabaseHeader}]
-    Source: 'crates/vsqlite-core/src/header.rs', lines 15:9-15:14 -/
-@[reducible]
-def header.DatabaseHeader.Insts.CoreFmtDebug : core.fmt.Debug
-  header.DatabaseHeader := {
-  fmt := header.DatabaseHeader.Insts.CoreFmtDebug.fmt
-}
-
-/-- [vsqlite_core::header::{impl core::clone::Clone for vsqlite_core::header::DatabaseHeader}::clone]:
-    Source: 'crates/vsqlite-core/src/header.rs', lines 15:16-15:21
-    Visibility: public -/
-def header.DatabaseHeader.Insts.CoreCloneClone.clone
-  (self : header.DatabaseHeader) : Result header.DatabaseHeader := do
-  ok self
-
-/-- Trait implementation: [vsqlite_core::header::{impl core::clone::Clone for vsqlite_core::header::DatabaseHeader}]
-    Source: 'crates/vsqlite-core/src/header.rs', lines 15:16-15:21 -/
-@[reducible]
-def header.DatabaseHeader.Insts.CoreCloneClone : core.clone.Clone
-  header.DatabaseHeader := {
-  clone := header.DatabaseHeader.Insts.CoreCloneClone.clone
-}
-
-/-- Trait implementation: [vsqlite_core::header::{impl core::marker::Copy for vsqlite_core::header::DatabaseHeader}]
-    Source: 'crates/vsqlite-core/src/header.rs', lines 15:23-15:27 -/
-@[reducible]
-def header.DatabaseHeader.Insts.CoreMarkerCopy : core.marker.Copy
-  header.DatabaseHeader := {
-  cloneInst := header.DatabaseHeader.Insts.CoreCloneClone
-}
-
-/-- [vsqlite_core::header::{impl core::cmp::PartialEq<vsqlite_core::header::DatabaseHeader> for vsqlite_core::header::DatabaseHeader}::eq]:
-    Source: 'crates/vsqlite-core/src/header.rs', lines 15:29-15:38
-    Visibility: public -/
-def header.DatabaseHeader.Insts.CoreCmpPartialEqDatabaseHeader.eq
-  (self : header.DatabaseHeader) (other : header.DatabaseHeader) :
-  Result Bool
-  := do
-  if self.page_size = other.page_size
-  then
-    if self.write_version = other.write_version
-    then
-      if self.read_version = other.read_version
-      then
-        if self.reserved_space = other.reserved_space
-        then
-          if self.file_change_counter = other.file_change_counter
-          then
-            if self.database_size_pages = other.database_size_pages
-            then
-              if self.first_freelist_trunk_page =
-                other.first_freelist_trunk_page
-              then
-                if self.total_freelist_pages = other.total_freelist_pages
-                then
-                  if self.schema_cookie = other.schema_cookie
-                  then
-                    if self.schema_format = other.schema_format
-                    then
-                      if self.default_page_cache_size =
-                        other.default_page_cache_size
-                      then
-                        if self.largest_root_btree_page =
-                          other.largest_root_btree_page
-                        then
-                          if self.text_encoding = other.text_encoding
-                          then
-                            if self.user_version = other.user_version
-                            then
-                              if self.incremental_vacuum_mode =
-                                other.incremental_vacuum_mode
-                              then
-                                if self.application_id = other.application_id
-                                then
-                                  if self.version_valid_for =
-                                    other.version_valid_for
-                                  then
-                                    ok (self.sqlite_version_number =
-                                      other.sqlite_version_number)
-                                  else ok false
-                                else ok false
-                              else ok false
-                            else ok false
-                          else ok false
-                        else ok false
-                      else ok false
-                    else ok false
-                  else ok false
-                else ok false
-              else ok false
-            else ok false
-          else ok false
-        else ok false
-      else ok false
-    else ok false
-  else ok false
-
-/-- Trait implementation: [vsqlite_core::header::{impl core::cmp::PartialEq<vsqlite_core::header::DatabaseHeader> for vsqlite_core::header::DatabaseHeader}]
-    Source: 'crates/vsqlite-core/src/header.rs', lines 15:29-15:38 -/
-@[reducible]
-def header.DatabaseHeader.Insts.CoreCmpPartialEqDatabaseHeader :
-  core.cmp.PartialEq header.DatabaseHeader header.DatabaseHeader := {
-  eq := header.DatabaseHeader.Insts.CoreCmpPartialEqDatabaseHeader.eq
-}
-
-/-- Trait implementation: [vsqlite_core::header::{impl core::marker::StructuralPartialEq for vsqlite_core::header::DatabaseHeader}]
-    Source: 'crates/vsqlite-core/src/header.rs', lines 15:29-15:38 -/
-@[reducible]
-def header.DatabaseHeader.Insts.CoreMarkerStructuralPartialEq :
-  core.marker.StructuralPartialEq header.DatabaseHeader := {
-}
-
-/-- [vsqlite_core::header::{impl core::cmp::Eq for vsqlite_core::header::DatabaseHeader}::assert_fields_are_eq]:
-    Source: 'crates/vsqlite-core/src/header.rs', lines 15:40-15:42
-    Visibility: public -/
-def header.DatabaseHeader.Insts.CoreCmpEq.assert_fields_are_eq
-  (self : header.DatabaseHeader) : Result Unit := do
-  ok ()
-
-/-- Trait implementation: [vsqlite_core::header::{impl core::cmp::Eq for vsqlite_core::header::DatabaseHeader}]
-    Source: 'crates/vsqlite-core/src/header.rs', lines 15:40-15:42 -/
-@[reducible]
-def header.DatabaseHeader.Insts.CoreCmpEq : core.cmp.Eq header.DatabaseHeader
-  := {
-  partialEqInst := header.DatabaseHeader.Insts.CoreCmpPartialEqDatabaseHeader
-  assert_fields_are_eq :=
-    header.DatabaseHeader.Insts.CoreCmpEq.assert_fields_are_eq
-}
-
 /-- [vsqlite_core::header::is_valid_page_size]:
     Source: 'crates/vsqlite-core/src/header.rs', lines 57:0-66:1
     Visibility: public -/
@@ -246,13 +80,13 @@ def header.is_valid_page_size (page_size : Std.U32) : Result Bool := do
               else ok (page_size = 65536#u32)
 
 /-- [vsqlite_core::header::is_valid_header]:
-    Source: 'crates/vsqlite-core/src/header.rs', lines 69:0-78:1
+    Source: 'crates/vsqlite-core/src/header.rs', lines 77:0-88:1
     Visibility: public -/
 def header.is_valid_header (hdr : header.DatabaseHeader) : Result Bool := do
   let b ← header.is_valid_page_size hdr.page_size
   if b
   then
-    if hdr.write_version = 1#u8
+    if hdr.write_version >= 1#u8
     then
       if hdr.read_version = 1#u8
       then
@@ -263,11 +97,32 @@ def header.is_valid_header (hdr : header.DatabaseHeader) : Result Bool := do
           if hdr.schema_format <= 4#u32
           then
             if hdr.text_encoding = 1#u32
-            then ok true
+            then
+              if hdr.largest_root_btree_page != 0#u32
+              then ok true
+              else ok (hdr.incremental_vacuum_mode = 0#u32)
             else
               if hdr.text_encoding = 2#u32
-              then ok true
-              else ok (hdr.text_encoding = 3#u32)
+              then
+                if hdr.largest_root_btree_page != 0#u32
+                then ok true
+                else ok (hdr.incremental_vacuum_mode = 0#u32)
+              else
+                if hdr.text_encoding = 3#u32
+                then
+                  if hdr.largest_root_btree_page != 0#u32
+                  then ok true
+                  else ok (hdr.incremental_vacuum_mode = 0#u32)
+                else
+                  if hdr.text_encoding = 0#u32
+                  then
+                    if hdr.schema_format = 0#u32
+                    then
+                      if hdr.largest_root_btree_page != 0#u32
+                      then ok true
+                      else ok (hdr.incremental_vacuum_mode = 0#u32)
+                    else ok false
+                  else ok false
           else ok false
         else ok false
       else
@@ -280,56 +135,40 @@ def header.is_valid_header (hdr : header.DatabaseHeader) : Result Bool := do
             if hdr.schema_format <= 4#u32
             then
               if hdr.text_encoding = 1#u32
-              then ok true
+              then
+                if hdr.largest_root_btree_page != 0#u32
+                then ok true
+                else ok (hdr.incremental_vacuum_mode = 0#u32)
               else
                 if hdr.text_encoding = 2#u32
-                then ok true
-                else ok (hdr.text_encoding = 3#u32)
+                then
+                  if hdr.largest_root_btree_page != 0#u32
+                  then ok true
+                  else ok (hdr.incremental_vacuum_mode = 0#u32)
+                else
+                  if hdr.text_encoding = 3#u32
+                  then
+                    if hdr.largest_root_btree_page != 0#u32
+                    then ok true
+                    else ok (hdr.incremental_vacuum_mode = 0#u32)
+                  else
+                    if hdr.text_encoding = 0#u32
+                    then
+                      if hdr.schema_format = 0#u32
+                      then
+                        if hdr.largest_root_btree_page != 0#u32
+                        then ok true
+                        else ok (hdr.incremental_vacuum_mode = 0#u32)
+                      else ok false
+                    else ok false
             else ok false
           else ok false
         else ok false
-    else
-      if hdr.write_version = 2#u8
-      then
-        if hdr.read_version = 1#u8
-        then
-          let i ← lift (UScalar.cast .U32 hdr.reserved_space)
-          let i1 ← hdr.page_size - i
-          if i1 >= header.MIN_USABLE_PAGE_SIZE
-          then
-            if hdr.schema_format <= 4#u32
-            then
-              if hdr.text_encoding = 1#u32
-              then ok true
-              else
-                if hdr.text_encoding = 2#u32
-                then ok true
-                else ok (hdr.text_encoding = 3#u32)
-            else ok false
-          else ok false
-        else
-          if hdr.read_version = 2#u8
-          then
-            let i ← lift (UScalar.cast .U32 hdr.reserved_space)
-            let i1 ← hdr.page_size - i
-            if i1 >= header.MIN_USABLE_PAGE_SIZE
-            then
-              if hdr.schema_format <= 4#u32
-              then
-                if hdr.text_encoding = 1#u32
-                then ok true
-                else
-                  if hdr.text_encoding = 2#u32
-                  then ok true
-                  else ok (hdr.text_encoding = 3#u32)
-              else ok false
-            else ok false
-          else ok false
-      else ok false
+    else ok false
   else ok false
 
 /-- [vsqlite_core::header::read_u16_be]:
-    Source: 'crates/vsqlite-core/src/header.rs', lines 80:0-82:1 -/
+    Source: 'crates/vsqlite-core/src/header.rs', lines 90:0-92:1 -/
 def header.read_u16_be
   (input : Slice Std.U8) (offset : Std.Usize) : Result Std.U16 := do
   let i ← Slice.index_usize input offset
@@ -341,7 +180,7 @@ def header.read_u16_be
   ok (i2 ||| i5)
 
 /-- [vsqlite_core::header::read_u32_be]:
-    Source: 'crates/vsqlite-core/src/header.rs', lines 84:0-89:1 -/
+    Source: 'crates/vsqlite-core/src/header.rs', lines 94:0-99:1 -/
 def header.read_u32_be
   (input : Slice Std.U8) (offset : Std.Usize) : Result Std.U32 := do
   let i ← Slice.index_usize input offset
@@ -363,7 +202,7 @@ def header.read_u32_be
   ok (i12 ||| i15)
 
 /-- [vsqlite_core::header::write_u16_be]:
-    Source: 'crates/vsqlite-core/src/header.rs', lines 91:0-94:1 -/
+    Source: 'crates/vsqlite-core/src/header.rs', lines 101:0-104:1 -/
 def header.write_u16_be
   (out : Array Std.U8 100#usize) (offset : Std.Usize) (value : Std.U16) :
   Result (Array Std.U8 100#usize)
@@ -377,7 +216,7 @@ def header.write_u16_be
   Array.update out1 i3 i4
 
 /-- [vsqlite_core::header::write_u32_be]:
-    Source: 'crates/vsqlite-core/src/header.rs', lines 96:0-101:1 -/
+    Source: 'crates/vsqlite-core/src/header.rs', lines 106:0-111:1 -/
 def header.write_u32_be
   (out : Array Std.U8 100#usize) (offset : Std.Usize) (value : Std.U32) :
   Result (Array Std.U8 100#usize)
@@ -401,7 +240,7 @@ def header.write_u32_be
   Array.update out3 i11 i12
 
 /-- [vsqlite_core::header::check_magic_prefix]:
-    Source: 'crates/vsqlite-core/src/header.rs', lines 103:0-120:1 -/
+    Source: 'crates/vsqlite-core/src/header.rs', lines 113:0-130:1 -/
 def header.check_magic_prefix (input : Slice Std.U8) : Result Bool := do
   let i ← Slice.index_usize input 0#usize
   if i = 83#u8
@@ -467,7 +306,7 @@ def header.check_magic_prefix (input : Slice Std.U8) : Result Bool := do
   else ok false
 
 /-- [vsqlite_core::header::check_reserved_zeroes]:
-    Source: 'crates/vsqlite-core/src/header.rs', lines 122:0-143:1 -/
+    Source: 'crates/vsqlite-core/src/header.rs', lines 132:0-153:1 -/
 def header.check_reserved_zeroes (input : Slice Std.U8) : Result Bool := do
   let i ← Slice.index_usize input 72#usize
   if i = 0#u8
@@ -551,17 +390,32 @@ def header.check_reserved_zeroes (input : Slice Std.U8) : Result Bool := do
     else ok false
   else ok false
 
+/-- [vsqlite_core::vfs::IoError]
+    Source: 'crates/vsqlite-core/src/vfs.rs', lines 10:0-27:1
+    Visibility: public -/
+@[discriminant isize]
+inductive vfs.IoError where
+| Open : vfs.IoError
+| OutOfBounds : vfs.IoError
+| Read : vfs.IoError
+| Write : vfs.IoError
+| Sync : vfs.IoError
+| Truncate : vfs.IoError
+| Metadata : vfs.IoError
+| Injected : vfs.IoError
+
 /-- [vsqlite_core::Error]
-    Source: 'crates/vsqlite-core/src/lib.rs', lines 26:0-33:1
+    Source: 'crates/vsqlite-core/src/lib.rs', lines 36:0-45:1
     Visibility: public -/
 @[discriminant isize]
 inductive Error where
 | UnexpectedEof : Error
 | Corrupt : Error
 | InvalidHeader : Error
+| Io : vfs.IoError → Error
 
 /-- [vsqlite_core::header::decode_header]:
-    Source: 'crates/vsqlite-core/src/header.rs', lines 151:0-208:1
+    Source: 'crates/vsqlite-core/src/header.rs', lines 161:0-218:1
     Visibility: public -/
 def header.decode_header
   (input : Slice Std.U8) :
@@ -661,7 +515,7 @@ def header.decode_header
     else ok (core.result.Result.Err Error.InvalidHeader)
 
 /-- [vsqlite_core::header::encode_header]:
-    Source: 'crates/vsqlite-core/src/header.rs', lines 213:0-287:1
+    Source: 'crates/vsqlite-core/src/header.rs', lines 223:0-297:1
     Visibility: public -/
 def header.encode_header
   (hdr : header.DatabaseHeader) (out : Array Std.U8 100#usize) :
@@ -737,133 +591,6 @@ def header.encode_header
     let out57 ← header.write_u32_be out56 96#usize hdr.sqlite_version_number
     ok (core.result.Result.Ok (), out57)
   else ok (core.result.Result.Err Error.InvalidHeader, out)
-
-/-- [vsqlite_core::SQLITE_HEADER_MAGIC]
-    Source: 'crates/vsqlite-core/src/lib.rs', lines 22:0-22:64
-    Visibility: public -/
-@[global_simps, irreducible]
-def SQLITE_HEADER_MAGIC : Array Std.U8 16#usize :=
-  Array.make 16#usize [
-    83#u8, 81#u8, 76#u8, 105#u8, 116#u8, 101#u8, 32#u8, 102#u8, 111#u8, 114#u8,
-    109#u8, 97#u8, 116#u8, 32#u8, 51#u8, 0#u8
-    ]
-
-/-- [vsqlite_core::{impl core::fmt::Debug for vsqlite_core::Error}::fmt]:
-    Source: 'crates/vsqlite-core/src/lib.rs', lines 25:9-25:14
-    Visibility: public -/
-def Error.Insts.CoreFmtDebug.fmt
-  (self : Error) (f : core.fmt.Formatter) :
-  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
-  := do
-  match self with
-  | Error.UnexpectedEof =>
-    core.fmt.Formatter.write_str f (toStr "UnexpectedEof")
-  | Error.Corrupt => core.fmt.Formatter.write_str f (toStr "Corrupt")
-  | Error.InvalidHeader =>
-    core.fmt.Formatter.write_str f (toStr "InvalidHeader")
-
-/-- Trait implementation: [vsqlite_core::{impl core::fmt::Debug for vsqlite_core::Error}]
-    Source: 'crates/vsqlite-core/src/lib.rs', lines 25:9-25:14 -/
-@[reducible]
-def Error.Insts.CoreFmtDebug : core.fmt.Debug Error := {
-  fmt := Error.Insts.CoreFmtDebug.fmt
-}
-
-/-- [vsqlite_core::{impl core::clone::Clone for vsqlite_core::Error}::clone]:
-    Source: 'crates/vsqlite-core/src/lib.rs', lines 25:16-25:21
-    Visibility: public -/
-def Error.Insts.CoreCloneClone.clone (self : Error) : Result Error := do
-  ok self
-
-/-- Trait implementation: [vsqlite_core::{impl core::clone::Clone for vsqlite_core::Error}]
-    Source: 'crates/vsqlite-core/src/lib.rs', lines 25:16-25:21 -/
-@[reducible]
-def Error.Insts.CoreCloneClone : core.clone.Clone Error := {
-  clone := Error.Insts.CoreCloneClone.clone
-}
-
-/-- Trait implementation: [vsqlite_core::{impl core::marker::Copy for vsqlite_core::Error}]
-    Source: 'crates/vsqlite-core/src/lib.rs', lines 25:23-25:27 -/
-@[reducible]
-def Error.Insts.CoreMarkerCopy : core.marker.Copy Error := {
-  cloneInst := Error.Insts.CoreCloneClone
-}
-
-/-- [vsqlite_core::{impl core::cmp::PartialEq<vsqlite_core::Error> for vsqlite_core::Error}::eq]:
-    Source: 'crates/vsqlite-core/src/lib.rs', lines 25:29-25:38
-    Visibility: public -/
-def Error.Insts.CoreCmpPartialEqError.eq
-  (self : Error) (other : Error) : Result Bool := do
-  let self1 := read_discriminant self
-  let other1 := read_discriminant other
-  ok (self1 = other1)
-
-/-- Trait implementation: [vsqlite_core::{impl core::cmp::PartialEq<vsqlite_core::Error> for vsqlite_core::Error}]
-    Source: 'crates/vsqlite-core/src/lib.rs', lines 25:29-25:38 -/
-@[reducible]
-def Error.Insts.CoreCmpPartialEqError : core.cmp.PartialEq Error Error := {
-  eq := Error.Insts.CoreCmpPartialEqError.eq
-}
-
-/-- Trait implementation: [vsqlite_core::{impl core::marker::StructuralPartialEq for vsqlite_core::Error}]
-    Source: 'crates/vsqlite-core/src/lib.rs', lines 25:29-25:38 -/
-@[reducible]
-def Error.Insts.CoreMarkerStructuralPartialEq : core.marker.StructuralPartialEq
-  Error := {
-}
-
-/-- Trait implementation: [vsqlite_core::{impl core::cmp::Eq for vsqlite_core::Error}]
-    Source: 'crates/vsqlite-core/src/lib.rs', lines 25:40-25:42 -/
-@[reducible]
-impl_def Error.Insts.CoreCmpEq : core.cmp.Eq Error := {
-  partialEqInst := Error.Insts.CoreCmpPartialEqError
-  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
-    Error.Insts.CoreCmpEq
-}
-
-/-- [vsqlite_core::has_sqlite_magic]: loop body 0:
-    Source: 'crates/vsqlite-core/src/lib.rs', lines 41:4-48:1
-    Visibility: public -/
-@[rust_loop_body]
-def has_sqlite_magic_loop.body
-  (input : Slice Std.U8) (i : Std.Usize) :
-  Result (ControlFlow Std.Usize Bool)
-  := do
-  let s ← lift (Array.to_slice SQLITE_HEADER_MAGIC)
-  let i1 := Slice.len s
-  if i < i1
-  then
-    let i2 ← Slice.index_usize input i
-    let i3 ← Array.index_usize SQLITE_HEADER_MAGIC i
-    if i2 != i3
-    then ok (done false)
-    else let i4 ← i + 1#usize
-         ok (cont i4)
-  else ok (done true)
-
-/-- [vsqlite_core::has_sqlite_magic]: loop 0:
-    Source: 'crates/vsqlite-core/src/lib.rs', lines 41:4-48:1
-    Visibility: public -/
-@[rust_loop]
-def has_sqlite_magic_loop
-  (input : Slice Std.U8) (i : Std.Usize) : Result Bool := do
-  loop
-    (fun i1 => has_sqlite_magic_loop.body input i1)
-    i
-
-/-- [vsqlite_core::has_sqlite_magic]:
-    Source: 'crates/vsqlite-core/src/lib.rs', lines 36:0-48:1
-    Visibility: public -/
-def has_sqlite_magic
-  (input : Slice Std.U8) : Result (core.result.Result Bool Error) := do
-  let i := Slice.len input
-  let s ← lift (Array.to_slice SQLITE_HEADER_MAGIC)
-  let i1 := Slice.len s
-  if i < i1
-  then ok (core.result.Result.Err Error.UnexpectedEof)
-  else
-    let b ← has_sqlite_magic_loop input 0#usize
-    ok (core.result.Result.Ok b)
 
 /-- [vsqlite_core::varint::decode_varint]:
     Source: 'crates/vsqlite-core/src/varint.rs', lines 16:0-97:1

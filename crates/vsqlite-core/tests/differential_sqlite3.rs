@@ -5,9 +5,10 @@ use std::fs;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use vsqlite_core::header::is_valid_page_size as header_is_valid_page_size;
 use vsqlite_core::{
-    decode_header, decode_varint, encode_header, encode_varint, is_valid_header,
-    is_valid_page_size, DatabaseHeader, Error, SQLITE_HEADER_MAGIC, SQLITE_HEADER_SIZE,
+    decode_header, decode_varint, encode_header, encode_varint, is_valid_header, DatabaseHeader,
+    Error, SQLITE_HEADER_MAGIC, SQLITE_HEADER_SIZE,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -151,6 +152,103 @@ fn varint_non_canonical_and_truncated_buffers() {
 }
 
 #[test]
+fn differential_varint_against_c_sqlite3() {
+    // Every SQLite3 table B-tree leaf cell stores `rowid` (an `INTEGER PRIMARY KEY`)
+    // as a canonical 1..=9 byte big-endian varint of its 64-bit two's-complement bit pattern
+    // via C SQLite's `sqlite3PutVarint`. This gives a direct C-SQLite byte-for-byte oracle
+    // across all 1..=9 byte boundaries, including the full 8-bit 9th byte.
+    let mut values: Vec<u64> = vec![
+        0,
+        1,
+        0x7f,
+        0x80,
+        0x3fff,
+        0x4000,
+        0x1f_ffff,
+        0x20_0000,
+        0x0fff_ffff,
+        0x1000_0000,
+        0x07_ffff_ffff,
+        0x08_0000_0000,
+        0x03ff_ffff_ffff,
+        0x0400_0000_0000,
+        0x01_ffff_ffff_ffff,
+        0x02_0000_0000_0000,
+        0x00ff_ffff_ffff_ffff,
+        0x0100_0000_0000_0000,
+        0x0123_4567_89ab_cdef,
+        0x7fff_ffff_ffff_ffff,
+        0x8000_0000_0000_0000,
+        0xfedc_ba98_7654_3210,
+        u64::MAX - 1,
+        u64::MAX,
+    ];
+
+    let mut sql = String::from("PRAGMA page_size=4096; CREATE TABLE t(id INTEGER PRIMARY KEY);\n");
+    for &u in &values {
+        let signed = u as i64;
+        sql.push_str(&format!("INSERT INTO t VALUES ({signed});\n"));
+    }
+
+    let path = temp_db_path("varint_oracle");
+    cleanup_db(&path);
+
+    let output = Command::new("sqlite3")
+        .arg(&path)
+        .arg(&sql)
+        .output()
+        .expect("failed to invoke system `sqlite3` binary");
+    assert!(
+        output.status.success(),
+        "sqlite3 failed for varint_oracle: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let bytes = fs::read(&path).expect("failed to read varint_oracle db");
+    cleanup_db(&path);
+
+    assert!(bytes.len() >= 8192, "expected at least 2 pages");
+    // Page 2 (offset 4096..8192) is table `t`'s B-tree leaf page (page type 0x0d).
+    let page2 = &bytes[4096..8192];
+    assert_eq!(page2[0], 0x0d, "expected page 2 to be a table B-tree leaf");
+    let cell_count = u16::from_be_bytes([page2[3], page2[4]]) as usize;
+    assert_eq!(cell_count, values.len());
+
+    // B-tree leaf cells are ordered by signed i64 rowid.
+    values.sort_by_key(|&u| u as i64);
+
+    for (idx, &expected_u64) in values.iter().enumerate() {
+        let ptr_off = 8 + 2 * idx;
+        let cell_off = u16::from_be_bytes([page2[ptr_off], page2[ptr_off + 1]]) as usize;
+        // Cell layout: [payload_size: varint][rowid: varint][payload...]
+        let (payload_size, payload_varint_len) =
+            decode_varint(&page2[cell_off..]).expect("failed to decode cell payload_size varint");
+        assert!(payload_size <= 2, "unexpected payload_size {payload_size}");
+
+        let rowid_bytes = &page2[cell_off + payload_varint_len..];
+        let (decoded_u64, decoded_len) =
+            decode_varint(rowid_bytes).expect("failed to decode C sqlite3 rowid varint");
+        assert_eq!(
+            decoded_u64, expected_u64,
+            "decoded C sqlite3 varint mismatch for {expected_u64:#018x}"
+        );
+
+        let mut rust_encoded = [0u8; 9];
+        let rust_len = encode_varint(expected_u64, &mut rust_encoded);
+        assert_eq!(
+            rust_len, decoded_len,
+            "varint length mismatch vs C sqlite3 for {expected_u64:#018x}"
+        );
+        assert_eq!(
+            &rust_encoded[..rust_len],
+            &rowid_bytes[..decoded_len],
+            "exact varint byte mismatch vs C sqlite3 for {expected_u64:#018x}"
+        );
+    }
+}
+
+#[test]
 fn differential_header_against_c_sqlite3() {
     struct Case {
         label: &'static str,
@@ -226,6 +324,22 @@ fn differential_header_against_c_sqlite3() {
             expected_read_ver: 1,
             expected_encoding: 1,
         },
+        Case {
+            label: "empty_schemaless_user_version",
+            sql: "PRAGMA user_version=42;",
+            expected_page_size: 4096,
+            expected_write_ver: 1,
+            expected_read_ver: 1,
+            expected_encoding: 0,
+        },
+        Case {
+            label: "incremental_vacuum",
+            sql: "PRAGMA auto_vacuum=INCREMENTAL; CREATE TABLE t(x);",
+            expected_page_size: 4096,
+            expected_write_ver: 1,
+            expected_read_ver: 1,
+            expected_encoding: 1,
+        },
     ];
 
     for case in &cases {
@@ -253,6 +367,15 @@ fn differential_header_against_c_sqlite3() {
         if case.label == "user_version_app_id" {
             assert_eq!(decoded.user_version, 42);
             assert_eq!(decoded.application_id, 0x1234_5678);
+        }
+        if case.label == "empty_schemaless_user_version" {
+            assert_eq!(decoded.schema_format, 0);
+            assert_eq!(decoded.text_encoding, 0);
+            assert_eq!(decoded.user_version, 42);
+        }
+        if case.label == "incremental_vacuum" {
+            assert!(decoded.largest_root_btree_page > 0);
+            assert_eq!(decoded.incremental_vacuum_mode, 1);
         }
 
         let mut reencoded = [0xffu8; SQLITE_HEADER_SIZE];
@@ -303,9 +426,12 @@ fn header_validation_negative_cases() {
     assert_eq!(decode_header(&bad_magic), Err(Error::InvalidHeader));
     assert_eq!(&raw[..16], &SQLITE_HEADER_MAGIC);
 
-    // Invalid page sizes
+    // Valid & invalid page sizes (explicitly testing `header::is_valid_page_size`)
+    for ps in [512u32, 1024, 2048, 4096, 8192, 16384, 32768, 65536] {
+        assert!(header_is_valid_page_size(ps));
+    }
     for ps in [0u32, 1, 256, 511, 513, 3000, 65535, 131072] {
-        assert!(!is_valid_page_size(ps));
+        assert!(!header_is_valid_page_size(ps));
         let mut h = valid_hdr;
         h.page_size = ps;
         assert_eq!(encode_header(&h, &mut [0u8; 100]), Err(Error::InvalidHeader));
@@ -335,15 +461,58 @@ fn header_validation_negative_cases() {
     }
 
     // Invalid text encoding & schema format
+    // text_encoding == 0 is rejected when schema_format != 0, and accepted when schema_format == 0.
     for bad_enc in [0u32, 4, 99] {
         let mut h = valid_hdr;
         h.text_encoding = bad_enc;
         assert_eq!(encode_header(&h, &mut [0u8; 100]), Err(Error::InvalidHeader));
     }
+    let mut schemaless_hdr = valid_hdr;
+    schemaless_hdr.schema_format = 0;
+    schemaless_hdr.text_encoding = 0;
+    let mut schemaless_raw = [0u8; 100];
+    assert_eq!(encode_header(&schemaless_hdr, &mut schemaless_raw), Ok(()));
+    assert_eq!(decode_header(&schemaless_raw), Ok(schemaless_hdr));
+
     let mut bad_sfmt = valid_hdr;
     bad_sfmt.schema_format = 5;
     assert_eq!(
         encode_header(&bad_sfmt, &mut [0u8; 100]),
         Err(Error::InvalidHeader)
     );
+
+    // Incremental vacuum invariant: incremental_vacuum_mode != 0 requires largest_root_btree_page != 0
+    let mut bad_inc_vac = valid_hdr;
+    bad_inc_vac.largest_root_btree_page = 0;
+    bad_inc_vac.incremental_vacuum_mode = 1;
+    assert_eq!(
+        encode_header(&bad_inc_vac, &mut [0u8; 100]),
+        Err(Error::InvalidHeader)
+    );
+    let mut good_inc_vac = valid_hdr;
+    good_inc_vac.largest_root_btree_page = 3;
+    good_inc_vac.incremental_vacuum_mode = 1;
+    let mut good_inc_raw = [0u8; 100];
+    assert_eq!(encode_header(&good_inc_vac, &mut good_inc_raw), Ok(()));
+    assert_eq!(decode_header(&good_inc_raw), Ok(good_inc_vac));
+
+    // Write/read version invariants (SQLite File Format §1.3.3):
+    // write_version == 0 is rejected; write_version > 2 with read_version in 1..=2 is valid (read-only).
+    let mut bad_wv = valid_hdr;
+    bad_wv.write_version = 0;
+    assert_eq!(
+        encode_header(&bad_wv, &mut [0u8; 100]),
+        Err(Error::InvalidHeader)
+    );
+    let mut ro_wv = valid_hdr;
+    ro_wv.write_version = 3;
+    ro_wv.read_version = 1;
+    let mut ro_raw = [0u8; 100];
+    assert_eq!(encode_header(&ro_wv, &mut ro_raw), Ok(()));
+    assert_eq!(decode_header(&ro_raw), Ok(ro_wv));
+    for bad_rv in [0u8, 3, 255] {
+        let mut h = valid_hdr;
+        h.read_version = bad_rv;
+        assert_eq!(encode_header(&h, &mut [0u8; 100]), Err(Error::InvalidHeader));
+    }
 }

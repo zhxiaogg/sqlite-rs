@@ -23,11 +23,34 @@ def ValidPageSize (ps : Nat) : Prop :=
 
 def ValidHeader (hdr : DatabaseHeader) : Prop :=
   ValidPageSize hdr.page_size.val ∧
-  (hdr.write_version.val = 1 ∨ hdr.write_version.val = 2) ∧
+  (1 ≤ hdr.write_version.val) ∧
   (hdr.read_version.val = 1 ∨ hdr.read_version.val = 2) ∧
   (hdr.page_size.val - hdr.reserved_space.val ≥ 480) ∧
   (hdr.schema_format.val ≤ 4) ∧
-  (hdr.text_encoding.val = 1 ∨ hdr.text_encoding.val = 2 ∨ hdr.text_encoding.val = 3)
+  (hdr.text_encoding.val = 1 ∨ hdr.text_encoding.val = 2 ∨ hdr.text_encoding.val = 3 ∨
+    (hdr.text_encoding.val = 0 ∧ hdr.schema_format.val = 0)) ∧
+  (hdr.largest_root_btree_page.val ≠ 0 ∨ hdr.incremental_vacuum_mode.val = 0)
+
+/-- Canonical projection from Aeneas-generated `DatabaseHeader` to human-owned `Specs.HeaderSpec`. -/
+def toHeaderSpec (hdr : DatabaseHeader) : HeaderSpec :=
+  { pageSize := UInt32.ofBitVec hdr.page_size.bv
+  , writeVersion := UInt8.ofBitVec hdr.write_version.bv
+  , readVersion := UInt8.ofBitVec hdr.read_version.bv
+  , reservedSpace := UInt8.ofBitVec hdr.reserved_space.bv
+  , fileChangeCounter := UInt32.ofBitVec hdr.file_change_counter.bv
+  , databaseSizePages := UInt32.ofBitVec hdr.database_size_pages.bv
+  , firstFreelistTrunkPage := UInt32.ofBitVec hdr.first_freelist_trunk_page.bv
+  , totalFreelistPages := UInt32.ofBitVec hdr.total_freelist_pages.bv
+  , schemaCookie := UInt32.ofBitVec hdr.schema_cookie.bv
+  , schemaFormat := UInt32.ofBitVec hdr.schema_format.bv
+  , defaultPageCacheSize := UInt32.ofBitVec hdr.default_page_cache_size.bv
+  , largestRootBtreePage := UInt32.ofBitVec hdr.largest_root_btree_page.bv
+  , textEncoding := UInt32.ofBitVec hdr.text_encoding.bv
+  , userVersion := UInt32.ofBitVec hdr.user_version.bv
+  , incrementalVacuumMode := UInt32.ofBitVec hdr.incremental_vacuum_mode.bv
+  , applicationId := UInt32.ofBitVec hdr.application_id.bv
+  , versionValidFor := UInt32.ofBitVec hdr.version_valid_for.bv
+  , sqliteVersionNumber := UInt32.ofBitVec hdr.sqlite_version_number.bv }
 
 /-! ### Low-level big-endian bit-packing helper lemmas -/
 
@@ -149,6 +172,7 @@ theorem is_valid_page_size_spec (page_size : Std.U32) :
   unfold is_valid_page_size ValidPageSize
   step*
 
+set_option maxHeartbeats 800000 in
 @[step]
 theorem is_valid_header_spec (hdr : DatabaseHeader) :
     is_valid_header hdr ⦃ b => b = true ↔ ValidHeader hdr ⦄ := by
@@ -159,7 +183,7 @@ theorem is_valid_header_spec (hdr : DatabaseHeader) :
     have hres_lt : hdr.reserved_space.val < 256 := hdr.reserved_space.bv.isLt
     have hps : ValidPageSize hdr.page_size.val := b_post.mp ‹b = true›
     unfold ValidPageSize at hps
-    omega
+    scalar_tac
 
 @[step]
 theorem read_u16_be_spec (input : Slice Std.U8) (offset : Std.Usize)
@@ -868,5 +892,731 @@ theorem rust_header_roundtrip (hdr : DatabaseHeader) (out : Array Std.U8 100#usi
       decode_header (Array.to_slice out') ⦃ r2 => r2 = core.result.Result.Ok hdr ⦄ ⦄ := by
   exact Aeneas.Std.WP.spec_mono (encode_header_produces_bytes hdr out hvalid)
     (fun ⟨r, out'⟩ ⟨hr, henc⟩ => ⟨hr, decode_header_of_encoded hdr out' hvalid henc⟩)
+
+/-! ### Explicit refinement theorems connecting Aeneas-generated Rust codecs to `Specs.Header` -/
+
+private def hdrU8ToUInt8 (b : Std.U8) : UInt8 := UInt8.ofBitVec b.bv
+
+private theorem ui32_eq_iff (x : Std.U32) (c : UInt32) :
+    (UInt32.ofBitVec x.bv == c) = true ↔ x.val = c.toNat := by
+  rw [beq_iff_eq]
+  constructor
+  · intro h; exact congrArg UInt32.toNat h
+  · intro h; apply UInt32.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq; exact h
+
+private theorem ui8_eq_iff (x : Std.U8) (c : UInt8) :
+    (UInt8.ofBitVec x.bv == c) = true ↔ x.val = c.toNat := by
+  rw [beq_iff_eq]
+  constructor
+  · intro h; exact congrArg UInt8.toNat h
+  · intro h; apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq; exact h
+
+private theorem validPageSize_iff_spec (ps : Std.U32) :
+    ValidPageSize ps.val ↔ isValidPageSize (UInt32.ofBitVec ps.bv) = true := by
+  unfold ValidPageSize isValidPageSize
+  simp only [Bool.or_eq_true, ui32_eq_iff]
+  change (ps.val = 512 ∨ ps.val = 1024 ∨ ps.val = 2048 ∨ ps.val = 4096 ∨
+          ps.val = 8192 ∨ ps.val = 16384 ∨ ps.val = 32768 ∨ ps.val = 65536) ↔
+         (((((((ps.val = 512 ∨ ps.val = 1024) ∨ ps.val = 2048) ∨ ps.val = 4096) ∨
+               ps.val = 8192) ∨ ps.val = 16384) ∨ ps.val = 32768) ∨ ps.val = 65536)
+  omega
+
+/-- Exact refinement of Aeneas-generated `is_valid_page_size` against `Specs.Header.isValidPageSize`. -/
+theorem is_valid_page_size_refines_spec (ps : Std.U32) :
+    is_valid_page_size ps ⦃ b => b = isValidPageSize (UInt32.ofBitVec ps.bv) ⦄ := by
+  exact Aeneas.Std.WP.spec_mono (is_valid_page_size_spec ps) (fun b hb => by
+    cases b <;> cases hs : isValidPageSize (UInt32.ofBitVec ps.bv)
+    · rfl
+    · exfalso; exact Bool.false_ne_true (hb.mpr ((validPageSize_iff_spec ps).mpr hs))
+    · exfalso; exact Bool.false_ne_true (hs.symm.trans ((validPageSize_iff_spec ps).mp (hb.mp rfl)))
+    · rfl)
+
+/-- Equivalence between `ValidHeader` and human-owned `Specs.Header.isValidHeaderSpec`. -/
+theorem validHeader_iff_spec (hdr : DatabaseHeader) :
+    ValidHeader hdr ↔ isValidHeaderSpec (toHeaderSpec hdr) = true := by
+  unfold ValidHeader isValidHeaderSpec toHeaderSpec minUsablePageSize
+  simp only [Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne, ne_eq, decide_eq_true_eq,
+             ← validPageSize_iff_spec, ui32_eq_iff, ui8_eq_iff]
+  have hwv : (UInt8.ofBitVec hdr.write_version.bv ≥ 1) ↔ (1 ≤ hdr.write_version.val) := by
+    simp only [ge_iff_le, UInt8.le_iff_toNat_le, UInt8.toNat_ofBitVec]; rfl
+  have hsf : (UInt32.ofBitVec hdr.schema_format.bv ≤ 4) ↔ (hdr.schema_format.val ≤ 4) := by
+    simp only [UInt32.le_iff_toNat_le, UInt32.toNat_ofBitVec]; rfl
+  have hlrb : (UInt32.ofBitVec hdr.largest_root_btree_page.bv ≠ 0) ↔ (hdr.largest_root_btree_page.val ≠ 0) := by
+    constructor
+    · intro h heq; apply h; apply UInt32.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq; exact heq
+    · intro h heq; apply h; exact congrArg UInt32.toNat heq
+  have husable : ValidPageSize hdr.page_size.val →
+      ((UInt32.ofBitVec hdr.page_size.bv - (UInt8.ofBitVec hdr.reserved_space.bv).toUInt32 ≥ 480) ↔
+       (hdr.page_size.val - hdr.reserved_space.val ≥ 480)) := by
+    intro hvp
+    unfold ValidPageSize at hvp
+    have hres_lt : hdr.reserved_space.val < 256 := hdr.reserved_space.bv.isLt
+    have hsub : (UInt32.ofBitVec hdr.page_size.bv - (UInt8.ofBitVec hdr.reserved_space.bv).toUInt32).toNat =
+        hdr.page_size.val - hdr.reserved_space.val := by
+      have hle : (UInt8.ofBitVec hdr.reserved_space.bv).toUInt32.toNat ≤ (UInt32.ofBitVec hdr.page_size.bv).toNat := by
+        change hdr.reserved_space.val ≤ hdr.page_size.val
+        omega
+      rw [UInt32.toNat_sub_of_le _ _ hle]
+      rfl
+    simp only [ge_iff_le, UInt32.le_iff_toNat_le, hsub]
+    rfl
+  constructor
+  · rintro ⟨h1, h2, h3, h4, h5, h6, h7⟩
+    refine ⟨⟨⟨⟨⟨⟨h1, hwv.mpr h2⟩, h3⟩, (husable h1).mpr h4⟩, hsf.mpr h5⟩, ?_⟩, ?_⟩
+    · rcases h6 with h | h | h | ⟨ha, hb⟩
+      · exact Or.inl (Or.inl (Or.inl h))
+      · exact Or.inl (Or.inl (Or.inr h))
+      · exact Or.inl (Or.inr h)
+      · exact Or.inr ⟨ha, hb⟩
+    · rcases h7 with h | h
+      · exact Or.inl (hlrb.mpr h)
+      · exact Or.inr h
+  · rintro ⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩
+    refine ⟨h1, hwv.mp h2, h3, (husable h1).mp h4, hsf.mp h5, ?_, ?_⟩
+    · rcases h6 with ((h | h) | h) | ⟨ha, hb⟩
+      · exact Or.inl h
+      · exact Or.inr (Or.inl h)
+      · exact Or.inr (Or.inr (Or.inl h))
+      · exact Or.inr (Or.inr (Or.inr ⟨ha, hb⟩))
+    · rcases h7 with h | h
+      · exact Or.inl (hlrb.mp h)
+      · exact Or.inr h
+
+/-- Exact refinement of Aeneas-generated `is_valid_header` against `Specs.Header.isValidHeaderSpec`. -/
+theorem is_valid_header_refines_spec (hdr : DatabaseHeader) :
+    is_valid_header hdr ⦃ b => b = isValidHeaderSpec (toHeaderSpec hdr) ⦄ := by
+  exact Aeneas.Std.WP.spec_mono (is_valid_header_spec hdr) (fun b hb => by
+    cases b <;> cases hs : isValidHeaderSpec (toHeaderSpec hdr)
+    · rfl
+    · exfalso; exact Bool.false_ne_true (hb.mpr ((validHeader_iff_spec hdr).mpr hs))
+    · exfalso; exact Bool.false_ne_true (hs.symm.trans ((validHeader_iff_spec hdr).mp (hb.mp rfl)))
+    · rfl)
+
+private theorem u8_eq_of_val_eq_nat (a : Std.U8) (b : UInt8) (h : a.val = b.toNat) :
+    hdrU8ToUInt8 a = b := by
+  apply UInt8.eq_of_toBitVec_eq
+  apply BitVec.eq_of_toNat_eq
+  exact h
+
+private theorem u32ToBeBytes_toNat (v : Std.U32) :
+    let u := UInt32.ofBitVec v.bv
+    (u >>> 24).toUInt8.toNat = v.val / 2^24 ∧
+    ((u >>> 16) &&& 0xff).toUInt8.toNat = (v.val / 2^16) % 256 ∧
+    ((u >>> 8) &&& 0xff).toUInt8.toNat = (v.val / 2^8) % 256 ∧
+    (u &&& 0xff).toUInt8.toNat = v.val % 256 := by
+  have hlt : v.val < 2^32 := v.bv.isLt
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · change ((v.bv >>> 24).setWidth 8).toNat = v.bv.toNat / 2^24
+    rw [BitVec.toNat_setWidth, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
+    omega
+  · change (((v.bv >>> 16) &&& 255#32).setWidth 8).toNat = (v.bv.toNat / 2^16) % 256
+    rw [BitVec.toNat_setWidth, bv32_and_255_toNat, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
+    omega
+  · change (((v.bv >>> 8) &&& 255#32).setWidth 8).toNat = (v.bv.toNat / 2^8) % 256
+    rw [BitVec.toNat_setWidth, bv32_and_255_toNat, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
+    omega
+  · change ((v.bv &&& 255#32).setWidth 8).toNat = v.bv.toNat % 256
+    rw [BitVec.toNat_setWidth, bv32_and_255_toNat]
+    omega
+
+private theorem specEncodeHeaderBytes_len (h : HeaderSpec) :
+    (specEncodeHeaderBytes h).length = 100 := by
+  unfold specEncodeHeaderBytes sqliteHeaderMagicBytes u16ToBeBytes u32ToBeBytes
+  simp
+
+private theorem arr100_u32_eq_spec (arr : Array Std.U8 100#usize) (off : Nat) (v : Std.U32)
+    (hoff : off + 3 < 100)
+    (h : HasU32BE arr.val off v (by rw [arr100_len]; omega)) :
+    ((arr.val.map hdrU8ToUInt8).drop off).take 4 = u32ToBeBytes (UInt32.ofBitVec v.bv) := by
+  have hlen : (arr.val.map hdrU8ToUInt8).length = 100 := by rw [List.length_map, arr100_len]
+  have hspec := u32ToBeBytes_toNat v
+  rcases h with ⟨h0, h1, h2, h3⟩
+  apply List.ext_getElem (by simp [List.length_take, List.length_drop, hlen, u32ToBeBytes]; omega)
+  intro k hk1 hk2
+  rw [List.getElem_take, List.getElem_drop, List.getElem_map]
+  have hk4 : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by simp [u32ToBeBytes] at hk2; omega
+  rcases hk4 with rfl | rfl | rfl | rfl
+  · simp only [Nat.add_zero, u32ToBeBytes, List.getElem_cons_zero]
+    exact u8_eq_of_val_eq_nat _ _ (h0.trans hspec.1.symm)
+  · simp only [u32ToBeBytes, List.getElem_cons_succ, List.getElem_cons_zero]
+    exact u8_eq_of_val_eq_nat _ _ (h1.trans hspec.2.1.symm)
+  · simp only [u32ToBeBytes, List.getElem_cons_succ, List.getElem_cons_zero]
+    exact u8_eq_of_val_eq_nat _ _ (h2.trans hspec.2.2.1.symm)
+  · simp only [u32ToBeBytes, List.getElem_cons_succ, List.getElem_cons_zero]
+    exact u8_eq_of_val_eq_nat _ _ (h3.trans hspec.2.2.2.symm)
+
+private theorem list_eq_concat_segments (l : List UInt8) (hl : l.length = 100) :
+    l =
+      l.take 16 ++
+      (l.drop 16).take 2 ++
+      (l.drop 18).take 6 ++
+      (l.drop 24).take 4 ++
+      (l.drop 28).take 4 ++
+      (l.drop 32).take 4 ++
+      (l.drop 36).take 4 ++
+      (l.drop 40).take 4 ++
+      (l.drop 44).take 4 ++
+      (l.drop 48).take 4 ++
+      (l.drop 52).take 4 ++
+      (l.drop 56).take 4 ++
+      (l.drop 60).take 4 ++
+      (l.drop 64).take 4 ++
+      (l.drop 68).take 4 ++
+      (l.drop 72).take 20 ++
+      (l.drop 92).take 4 ++
+      (l.drop 96).take 4 := by
+  have split : ∀ (a b : Nat), a + b ≤ 100 →
+      l.drop a = (l.drop a).take b ++ l.drop (a + b) := fun a b _ => by
+    rw [← List.drop_drop, List.take_append_drop]
+  have h0 : l = l.drop 0 := rfl
+  have h100 : l.drop 100 = [] := List.drop_eq_nil_of_le (by omega)
+  conv_lhs =>
+    rw [h0, split 0 16 (by omega), split 16 2 (by omega), split 18 6 (by omega),
+        split 24 4 (by omega), split 28 4 (by omega), split 32 4 (by omega),
+        split 36 4 (by omega), split 40 4 (by omega), split 44 4 (by omega),
+        split 48 4 (by omega), split 52 4 (by omega), split 56 4 (by omega),
+        split 60 4 (by omega), split 64 4 (by omega), split 68 4 (by omega),
+        split 72 20 (by omega), split 92 4 (by omega), split 96 4 (by omega), h100]
+  simp [List.append_assoc]
+
+set_option maxHeartbeats 800000 in
+private theorem encodedHeaderBytes_eq_spec (hdr : DatabaseHeader) (arr : Array Std.U8 100#usize)
+    (hvalid : ValidHeader hdr) (henc : EncodedHeaderBytes hdr arr) :
+    arr.val.map hdrU8ToUInt8 = specEncodeHeaderBytes (toHeaderSpec hdr) := by
+  let l := arr.val.map hdrU8ToUInt8
+  have hlen : l.length = 100 := by rw [List.length_map, arr100_len]
+  rcases henc with ⟨hm0, hm1, hm2, hm3, hm4, hm5, hm6, hm7, hm8, hm9, hm10, hm11, hm12, hm13, hm14, hm15,
+    ⟨hps0, hps1⟩, hwv, hrv, hres, hf1, hf2, hf3,
+    hfcc, hds, hfl, htfl, hsc, hsf, hdpc, hlrb, hte, huv, hiv, haid, hzeros, hvvf, hsver⟩
+  have hmagic : l.take 16 = sqliteHeaderMagicBytes := by
+    apply List.ext_getElem (by simp [List.length_take, hlen, sqliteHeaderMagicBytes])
+    intro k hk1 hk2
+    rw [List.getElem_take, List.getElem_map]
+    have hcases : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 ∨
+                  k = 8 ∨ k = 9 ∨ k = 10 ∨ k = 11 ∨ k = 12 ∨ k = 13 ∨ k = 14 ∨ k = 15 := by
+      simp [sqliteHeaderMagicBytes] at hk2; omega
+    rcases hcases with rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl <;>
+      simp [sqliteHeaderMagicBytes, hdrU8ToUInt8, *]
+  have hps_raw :
+      let psRaw : UInt16 := if (toHeaderSpec hdr).pageSize == 65536 then 1 else (toHeaderSpec hdr).pageSize.toUInt16
+      (l.drop 16).take 2 = u16ToBeBytes psRaw := by
+    intro psRaw
+    have hvp := hvalid.1; unfold ValidPageSize at hvp
+    have hps_pair : (psRaw >>> 8).toUInt8.toNat = (if hdr.page_size.val = 65536 then 1 else hdr.page_size.val) / 256 ∧
+        (psRaw &&& 0xff).toUInt8.toNat = (if hdr.page_size.val = 65536 then 1 else hdr.page_size.val) % 256 := by
+      by_cases h64 : hdr.page_size.val = 65536
+      · have h64' : ((toHeaderSpec hdr).pageSize == 65536) = true := (ui32_eq_iff hdr.page_size 65536).2 h64
+        dsimp only [psRaw]; simp only [h64, h64', ↓reduceIte]; decide
+      · have h64' : ¬((toHeaderSpec hdr).pageSize == 65536) = true := by rw [toHeaderSpec, ui32_eq_iff]; exact h64
+        have h64f : ((toHeaderSpec hdr).pageSize == 65536) = false := Bool.eq_false_iff.mpr h64'
+        dsimp only [psRaw]; simp only [h64, h64f, Bool.false_eq_true, ↓reduceIte]
+        have hlt : hdr.page_size.val < 65536 := by omega
+        constructor
+        · change (((hdr.page_size.bv.setWidth 16) >>> 8).setWidth 8).toNat = hdr.page_size.val / 256
+          rw [BitVec.toNat_setWidth, BitVec.toNat_ushiftRight, BitVec.toNat_setWidth, Nat.shiftRight_eq_div_pow]
+          have : hdr.page_size.bv.toNat = hdr.page_size.val := rfl
+          omega
+        · change (((hdr.page_size.bv.setWidth 16) &&& 255#16).setWidth 8).toNat = hdr.page_size.val % 256
+          rw [BitVec.toNat_setWidth, bv16_and_255_toNat, BitVec.toNat_setWidth]
+          have : hdr.page_size.bv.toNat = hdr.page_size.val := rfl
+          omega
+    apply List.ext_getElem (by simp [List.length_take, List.length_drop, hlen, u16ToBeBytes])
+    intro k hk1 hk2
+    rw [List.getElem_take, List.getElem_drop, List.getElem_map]
+    have hk2' : k = 0 ∨ k = 1 := by simp [u16ToBeBytes] at hk2; omega
+    rcases hk2' with rfl | rfl
+    · simp only [Nat.add_zero, u16ToBeBytes, List.getElem_cons_zero]
+      exact u8_eq_of_val_eq_nat _ _ (hps0.trans hps_pair.1.symm)
+    · simp only [u16ToBeBytes, List.getElem_cons_succ, List.getElem_cons_zero]
+      exact u8_eq_of_val_eq_nat _ _ (hps1.trans hps_pair.2.symm)
+  have hmeta : (l.drop 18).take 6 =
+      [(toHeaderSpec hdr).writeVersion, (toHeaderSpec hdr).readVersion,
+       (toHeaderSpec hdr).reservedSpace, 64, 32, 32] := by
+    apply List.ext_getElem (by simp [List.length_take, List.length_drop, hlen])
+    intro k hk1 hk2
+    rw [List.getElem_take, List.getElem_drop, List.getElem_map]
+    have hk6 : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 := by simp at hk2; omega
+    rcases hk6 with rfl | rfl | rfl | rfl | rfl | rfl <;>
+      simp [toHeaderSpec, hdrU8ToUInt8, *]
+  have hres_z : (l.drop 72).take 20 = List.replicate 20 (0 : UInt8) := by
+    apply List.ext_getElem (by simp [List.length_take, List.length_drop, hlen])
+    intro k hk1 hk2
+    rw [List.getElem_take, List.getElem_drop, List.getElem_map, List.getElem_replicate]
+    rw [hzeros (72 + k) ⟨by omega, by simp at hk2; omega⟩]
+    rfl
+  change l = specEncodeHeaderBytes (toHeaderSpec hdr)
+  rw [list_eq_concat_segments l hlen, hmagic, hps_raw, hmeta, hres_z,
+      arr100_u32_eq_spec arr 24 _ (by omega) hfcc,
+      arr100_u32_eq_spec arr 28 _ (by omega) hds,
+      arr100_u32_eq_spec arr 32 _ (by omega) hfl,
+      arr100_u32_eq_spec arr 36 _ (by omega) htfl,
+      arr100_u32_eq_spec arr 40 _ (by omega) hsc,
+      arr100_u32_eq_spec arr 44 _ (by omega) hsf,
+      arr100_u32_eq_spec arr 48 _ (by omega) hdpc,
+      arr100_u32_eq_spec arr 52 _ (by omega) hlrb,
+      arr100_u32_eq_spec arr 56 _ (by omega) hte,
+      arr100_u32_eq_spec arr 60 _ (by omega) huv,
+      arr100_u32_eq_spec arr 64 _ (by omega) hiv,
+      arr100_u32_eq_spec arr 68 _ (by omega) haid,
+      arr100_u32_eq_spec arr 92 _ (by omega) hvvf,
+      arr100_u32_eq_spec arr 96 _ (by omega) hsver]
+  rfl
+
+/-- Exact canonical refinement of Aeneas-generated `encode_header` against
+    human-owned `VSqlite.Specs.isValidHeaderSpec` and `VSqlite.Specs.specEncodeHeaderBytes`. -/
+theorem encode_header_refines_spec (hdr : DatabaseHeader) (out : Array Std.U8 100#usize) :
+    encode_header hdr out ⦃ r out' =>
+      if isValidHeaderSpec (toHeaderSpec hdr) then
+        r = core.result.Result.Ok () ∧
+        out'.val.map hdrU8ToUInt8 = specEncodeHeaderBytes (toHeaderSpec hdr)
+      else
+        r = core.result.Result.Err Error.InvalidHeader ⦄ := by
+  by_cases hv : isValidHeaderSpec (toHeaderSpec hdr) = true
+  · simp only [hv, ↓reduceIte]
+    have hvalid : ValidHeader hdr := (validHeader_iff_spec hdr).mpr hv
+    exact Aeneas.Std.WP.spec_mono (encode_header_produces_bytes hdr out hvalid)
+      (fun ⟨r, out'⟩ ⟨hr, henc⟩ => ⟨hr, encodedHeaderBytes_eq_spec hdr out' hvalid henc⟩)
+  · simp only [hv]
+    have hnot : ¬ValidHeader hdr := fun h => hv ((validHeader_iff_spec hdr).mp h)
+    unfold encode_header
+    step*
+
+private theorem magic_take16_iff (input : Slice Std.U8) (h : 16 ≤ input.val.length) :
+    ((input.val.map hdrU8ToUInt8).take 16 == sqliteHeaderMagicBytes) = true ↔
+      ((input.val[0]'(by omega)) = 83#u8 ∧ (input.val[1]'(by omega)) = 81#u8 ∧
+       (input.val[2]'(by omega)) = 76#u8 ∧ (input.val[3]'(by omega)) = 105#u8 ∧
+       (input.val[4]'(by omega)) = 116#u8 ∧ (input.val[5]'(by omega)) = 101#u8 ∧
+       (input.val[6]'(by omega)) = 32#u8 ∧ (input.val[7]'(by omega)) = 102#u8 ∧
+       (input.val[8]'(by omega)) = 111#u8 ∧ (input.val[9]'(by omega)) = 114#u8 ∧
+       (input.val[10]'(by omega)) = 109#u8 ∧ (input.val[11]'(by omega)) = 97#u8 ∧
+       (input.val[12]'(by omega)) = 116#u8 ∧ (input.val[13]'(by omega)) = 32#u8 ∧
+       (input.val[14]'(by omega)) = 51#u8 ∧ (input.val[15]'(by omega)) = 0#u8) := by
+  have htake_len : ((input.val.map hdrU8ToUInt8).take 16).length = 16 := by simp [List.length_take]; omega
+  rw [beq_iff_eq]
+  constructor
+  · intro heq
+    have hidx : ∀ (k : Nat) (hk : k < 16),
+        (input.val[k]'(by omega)).val = (sqliteHeaderMagicBytes[k]'hk).toNat := by
+      intro k hk
+      have hget := congrArg (fun l => l[k]?) heq
+      have h1 : ((input.val.map hdrU8ToUInt8).take 16)[k]? = some (hdrU8ToUInt8 (input.val[k]'(by omega))) := by
+        rw [List.getElem?_take_of_lt hk, List.getElem?_map, List.getElem?_eq_getElem (by omega)]
+        rfl
+      have h2 : sqliteHeaderMagicBytes[k]? = some (sqliteHeaderMagicBytes[k]'hk) :=
+        List.getElem?_eq_getElem hk
+      rw [h1, h2, Option.some.injEq] at hget
+      exact congrArg UInt8.toNat hget
+    exact ⟨UScalar.eq_of_val_eq (hidx 0 (by decide)), UScalar.eq_of_val_eq (hidx 1 (by decide)),
+           UScalar.eq_of_val_eq (hidx 2 (by decide)), UScalar.eq_of_val_eq (hidx 3 (by decide)),
+           UScalar.eq_of_val_eq (hidx 4 (by decide)), UScalar.eq_of_val_eq (hidx 5 (by decide)),
+           UScalar.eq_of_val_eq (hidx 6 (by decide)), UScalar.eq_of_val_eq (hidx 7 (by decide)),
+           UScalar.eq_of_val_eq (hidx 8 (by decide)), UScalar.eq_of_val_eq (hidx 9 (by decide)),
+           UScalar.eq_of_val_eq (hidx 10 (by decide)), UScalar.eq_of_val_eq (hidx 11 (by decide)),
+           UScalar.eq_of_val_eq (hidx 12 (by decide)), UScalar.eq_of_val_eq (hidx 13 (by decide)),
+           UScalar.eq_of_val_eq (hidx 14 (by decide)), UScalar.eq_of_val_eq (hidx 15 (by decide))⟩
+  · rintro ⟨h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15⟩
+    apply List.ext_getElem (by rw [htake_len]; rfl)
+    intro k hk1 hk2
+    rw [List.getElem_take, List.getElem_map]
+    have hcases : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 ∨
+                  k = 8 ∨ k = 9 ∨ k = 10 ∨ k = 11 ∨ k = 12 ∨ k = 13 ∨ k = 14 ∨ k = 15 := by omega
+    rcases hcases with rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl <;>
+      simp [sqliteHeaderMagicBytes, hdrU8ToUInt8, *]
+
+private theorem reserved_zeroes_iff (input : Slice Std.U8) (h : 92 ≤ input.val.length) :
+    (((input.val.map hdrU8ToUInt8).drop 72).take 20 == List.replicate 20 (0 : UInt8)) = true ↔
+      (∀ (j : Nat) (hj : 72 ≤ j ∧ j < 92), (input.val[j]'(by omega)) = 0#u8) := by
+  have htake_len : (((input.val.map hdrU8ToUInt8).drop 72).take 20).length = 20 := by
+    simp [List.length_take, List.length_drop]; omega
+  rw [beq_iff_eq]
+  constructor
+  · intro heq j hj
+    have hk : j - 72 < 20 := by omega
+    have hj_eq : 72 + (j - 72) = j := by omega
+    have hget := congrArg (fun l => l[j - 72]?) heq
+    have h1 : (((input.val.map hdrU8ToUInt8).drop 72).take 20)[j - 72]? =
+        some (hdrU8ToUInt8 (input.val[j]'(by omega))) := by
+      rw [List.getElem?_take_of_lt hk, List.getElem?_drop, hj_eq, List.getElem?_map,
+          List.getElem?_eq_getElem (by omega)]
+      rfl
+    have h2 : (List.replicate 20 (0 : UInt8))[j - 72]? = some (0 : UInt8) := by
+      rw [List.getElem?_eq_getElem (by rw [List.length_replicate]; exact hk), List.getElem_replicate]
+    rw [h1, h2, Option.some.injEq] at hget
+    apply UScalar.eq_of_val_eq
+    exact congrArg UInt8.toNat hget
+  · intro hz
+    apply List.ext_getElem (by rw [htake_len, List.length_replicate])
+    intro k hk1 hk2
+    rw [List.getElem_take, List.getElem_drop, List.getElem_map, List.getElem_replicate]
+    have hzk := hz (72 + k) ⟨by omega, by omega⟩
+    rw [hzk]
+    rfl
+
+private theorem getD_map_eq (input : Slice Std.U8) (k : Nat) (hk : k < input.val.length) :
+    (input.val.map hdrU8ToUInt8).getD k 0 = hdrU8ToUInt8 (input.val[k]'hk) := by
+  rw [List.getD_eq_getElem?_getD, List.getElem?_map, List.getElem?_eq_getElem hk]
+  rfl
+
+private theorem readU16BeSpec_eq (input : Slice Std.U8) (off : Nat) (r : Std.U16)
+    (hoff : off + 1 < input.val.length)
+    (hr : r.val = (input.val[off]'(by omega)).val * 256 + (input.val[off + 1]'(by omega)).val) :
+    UInt16.ofBitVec r.bv = readU16BeSpec (input.val.map hdrU8ToUInt8) off := by
+  unfold readU16BeSpec
+  rw [getD_map_eq input off (by omega), getD_map_eq input (off + 1) (by omega)]
+  apply UInt16.eq_of_toBitVec_eq
+  apply BitVec.eq_of_toNat_eq
+  change r.val = _
+  rw [hr]
+  have ha : ((hdrU8ToUInt8 (input.val[off]'(by omega))).toUInt16.toBitVec).toNat < 256 := by
+    change ((input.val[off]'(by omega)).bv.setWidth 16).toNat < 256
+    rw [BitVec.toNat_setWidth]
+    have := (input.val[off]'(by omega)).bv.isLt
+    omega
+  have hb : ((hdrU8ToUInt8 (input.val[off + 1]'(by omega))).toUInt16.toBitVec).toNat < 256 := by
+    change ((input.val[off + 1]'(by omega)).bv.setWidth 16).toNat < 256
+    rw [BitVec.toNat_setWidth]
+    have := (input.val[off + 1]'(by omega)).bv.isLt
+    omega
+  have hpack := bv16_shl8_or_toNat
+    (hdrU8ToUInt8 (input.val[off]'(by omega))).toUInt16.toBitVec
+    (hdrU8ToUInt8 (input.val[off + 1]'(by omega))).toUInt16.toBitVec ha hb
+  have heq_bv : (((hdrU8ToUInt8 (input.val[off]'(by omega))).toUInt16 <<< 8) |||
+      (hdrU8ToUInt8 (input.val[off + 1]'(by omega))).toUInt16).toBitVec =
+      ((hdrU8ToUInt8 (input.val[off]'(by omega))).toUInt16.toBitVec <<< 8) |||
+      (hdrU8ToUInt8 (input.val[off + 1]'(by omega))).toUInt16.toBitVec := rfl
+  rw [heq_bv, hpack]
+  have ha_val : ((hdrU8ToUInt8 (input.val[off]'(by omega))).toUInt16.toBitVec).toNat = (input.val[off]'(by omega)).val := by
+    change ((input.val[off]'(by omega)).bv.setWidth 16).toNat = (input.val[off]'(by omega)).bv.toNat
+    rw [BitVec.toNat_setWidth]
+    exact Nat.mod_eq_of_lt (lt_trans (input.val[off]'(by omega)).bv.isLt (by decide))
+  have hb_val : ((hdrU8ToUInt8 (input.val[off + 1]'(by omega))).toUInt16.toBitVec).toNat = (input.val[off + 1]'(by omega)).val := by
+    change ((input.val[off + 1]'(by omega)).bv.setWidth 16).toNat = (input.val[off + 1]'(by omega)).bv.toNat
+    rw [BitVec.toNat_setWidth]
+    exact Nat.mod_eq_of_lt (lt_trans (input.val[off + 1]'(by omega)).bv.isLt (by decide))
+  rw [ha_val, hb_val]
+
+private theorem readU32BeSpec_eq (input : Slice Std.U8) (off : Nat) (r : Std.U32)
+    (hoff : off + 3 < input.val.length)
+    (hr : r.val = (((input.val[off]'(by omega)).val * 256 +
+                    (input.val[off + 1]'(by omega)).val) * 256 +
+                    (input.val[off + 2]'(by omega)).val) * 256 +
+                    (input.val[off + 3]'(by omega)).val) :
+    UInt32.ofBitVec r.bv = readU32BeSpec (input.val.map hdrU8ToUInt8) off := by
+  unfold readU32BeSpec
+  rw [getD_map_eq input off (by omega), getD_map_eq input (off + 1) (by omega),
+      getD_map_eq input (off + 2) (by omega), getD_map_eq input (off + 3) (by omega)]
+  apply UInt32.eq_of_toBitVec_eq
+  apply BitVec.eq_of_toNat_eq
+  change r.val = _
+  rw [hr]
+  have hval : ∀ (k : Nat) (hk : k < input.val.length),
+      ((hdrU8ToUInt8 (input.val[k]'hk)).toUInt32.toBitVec).toNat = (input.val[k]'hk).val := fun k hk => by
+    change ((input.val[k]'hk).bv.setWidth 32).toNat = (input.val[k]'hk).bv.toNat
+    rw [BitVec.toNat_setWidth]
+    exact Nat.mod_eq_of_lt (lt_trans (input.val[k]'hk).bv.isLt (by decide))
+  have hlt : ∀ (k : Nat) (hk : k < input.val.length),
+      ((hdrU8ToUInt8 (input.val[k]'hk)).toUInt32.toBitVec).toNat < 256 := fun k hk => by
+    rw [hval k hk]; exact (input.val[k]'hk).bv.isLt
+  have hpack := bv32_pack4_toNat
+    (hdrU8ToUInt8 (input.val[off]'(by omega))).toUInt32.toBitVec
+    (hdrU8ToUInt8 (input.val[off + 1]'(by omega))).toUInt32.toBitVec
+    (hdrU8ToUInt8 (input.val[off + 2]'(by omega))).toUInt32.toBitVec
+    (hdrU8ToUInt8 (input.val[off + 3]'(by omega))).toUInt32.toBitVec
+    (hlt off (by omega)) (hlt (off + 1) (by omega)) (hlt (off + 2) (by omega)) (hlt (off + 3) (by omega))
+  have heq_bv :
+      (((hdrU8ToUInt8 (input.val[off]'(by omega))).toUInt32 <<< 24) |||
+       ((hdrU8ToUInt8 (input.val[off + 1]'(by omega))).toUInt32 <<< 16) |||
+       ((hdrU8ToUInt8 (input.val[off + 2]'(by omega))).toUInt32 <<< 8) |||
+       (hdrU8ToUInt8 (input.val[off + 3]'(by omega))).toUInt32).toBitVec =
+      ((((hdrU8ToUInt8 (input.val[off]'(by omega))).toUInt32.toBitVec <<< 24) |||
+        ((hdrU8ToUInt8 (input.val[off + 1]'(by omega))).toUInt32.toBitVec <<< 16)) |||
+       ((hdrU8ToUInt8 (input.val[off + 2]'(by omega))).toUInt32.toBitVec <<< 8)) |||
+      (hdrU8ToUInt8 (input.val[off + 3]'(by omega))).toUInt32.toBitVec := rfl
+  rw [heq_bv, hpack, hval off (by omega), hval (off + 1) (by omega), hval (off + 2) (by omega), hval (off + 3) (by omega)]
+
+private theorem u8_bne_true_of_ne (x c : Std.U8) (h : x ≠ c) :
+    (hdrU8ToUInt8 x != UInt8.ofBitVec c.bv) = true := by
+  rw [bne_iff_ne]
+  intro heq
+  apply h
+  apply UScalar.eq_of_val_eq
+  exact congrArg UInt8.toNat heq
+
+set_option maxHeartbeats 1200000 in
+/-- Exact semantic refinement of Aeneas-generated `decode_header` against
+    human-owned `VSqlite.Specs.specDecodeHeader` on EVERY `&[u8]` slice:
+    - Returns `Err UnexpectedEof` iff `specDecodeHeader` returns `.error .unexpectedEof`
+    - Returns `Err InvalidHeader` iff `specDecodeHeader` returns `.error .invalidHeader`
+    - Returns `Ok hdr` iff `specDecodeHeader` returns `.ok (toHeaderSpec hdr)` with `isValidHeaderSpec`. -/
+theorem decode_header_refines_spec (input : Slice Std.U8) :
+    decode_header input ⦃ r =>
+      match specDecodeHeader (input.val.map hdrU8ToUInt8) with
+      | .error .unexpectedEof => r = core.result.Result.Err Error.UnexpectedEof
+      | .error .invalidHeader => r = core.result.Result.Err Error.InvalidHeader
+      | .ok h => ∃ hdr, r = core.result.Result.Ok hdr ∧ toHeaderSpec hdr = h ∧ isValidHeaderSpec h = true ⦄ := by
+  let bs := input.val.map hdrU8ToUInt8
+  have hlen_bs : bs.length = input.val.length := List.length_map _
+  change decode_header input ⦃ r =>
+    match specDecodeHeader bs with
+    | .error .unexpectedEof => r = core.result.Result.Err Error.UnexpectedEof
+    | .error .invalidHeader => r = core.result.Result.Err Error.InvalidHeader
+    | .ok h => ∃ hdr, r = core.result.Result.Ok hdr ∧ toHeaderSpec hdr = h ∧ isValidHeaderSpec h = true ⦄
+  unfold decode_header SQLITE_HEADER_SIZE
+  step*
+  · -- input.length < 100
+    have hlt : bs.length < sqliteHeaderSize := by unfold sqliteHeaderSize; scalar_tac
+    unfold specDecodeHeader; simp only [hlt, ↓reduceIte]
+  · -- magic ok
+    have hlen100 : 100 ≤ input.val.length := by scalar_tac
+    have hge : ¬(bs.length < sqliteHeaderSize) := by unfold sqliteHeaderSize; omega
+    have hmagic : (bs.take 16 == sqliteHeaderMagicBytes) = true :=
+      (magic_take16_iff input (by omega)).mpr (b_post.mp ‹b = true›)
+    have hmagic_bne : (bs.take 16 != sqliteHeaderMagicBytes) = false := by simp [bne, hmagic]
+    have hps_spec : UInt16.ofBitVec page_size_raw.bv = readU16BeSpec bs 16 :=
+      readU16BeSpec_eq input 16 page_size_raw (by omega) page_size_raw_post
+    have hps_branch :
+        ∀ (ps : Std.U32),
+          (UInt32.ofBitVec ps.bv = if readU16BeSpec bs 16 == 1 then 65536 else (readU16BeSpec bs 16).toUInt32) →
+          (do
+            let write_version ← input.index_usize 18#usize
+            let read_version ← input.index_usize 19#usize
+            let reserved_space ← input.index_usize 20#usize
+            let max_payload_fraction ← input.index_usize 21#usize
+            let min_payload_fraction ← input.index_usize 22#usize
+            let leaf_payload_fraction ← input.index_usize 23#usize
+            if max_payload_fraction != 64#u8 then ok (core.result.Result.Err Error.InvalidHeader)
+            else if min_payload_fraction != 32#u8 then ok (core.result.Result.Err Error.InvalidHeader)
+            else if leaf_payload_fraction != 32#u8 then ok (core.result.Result.Err Error.InvalidHeader)
+            else
+              let b1 ← check_reserved_zeroes input
+              if b1 then
+                let i1 ← read_u32_be input 24#usize
+                let i2 ← read_u32_be input 28#usize
+                let i3 ← read_u32_be input 32#usize
+                let i4 ← read_u32_be input 36#usize
+                let i5 ← read_u32_be input 40#usize
+                let i6 ← read_u32_be input 44#usize
+                let i7 ← read_u32_be input 48#usize
+                let i8 ← read_u32_be input 52#usize
+                let i9 ← read_u32_be input 56#usize
+                let i10 ← read_u32_be input 60#usize
+                let i11 ← read_u32_be input 64#usize
+                let i12 ← read_u32_be input 68#usize
+                let i13 ← read_u32_be input 92#usize
+                let i14 ← read_u32_be input 96#usize
+                let header : DatabaseHeader :=
+                  { page_size := ps, write_version := write_version, read_version := read_version,
+                    reserved_space := reserved_space, file_change_counter := i1, database_size_pages := i2,
+                    first_freelist_trunk_page := i3, total_freelist_pages := i4, schema_cookie := i5,
+                    schema_format := i6, default_page_cache_size := i7, largest_root_btree_page := i8,
+                    text_encoding := i9, user_version := i10, incremental_vacuum_mode := i11,
+                    application_id := i12, version_valid_for := i13, sqlite_version_number := i14 }
+                let b2 ← is_valid_header header
+                if b2 then ok (core.result.Result.Ok header)
+                else ok (core.result.Result.Err Error.InvalidHeader)
+              else ok (core.result.Result.Err Error.InvalidHeader))
+          ⦃ r =>
+            match specDecodeHeader bs with
+            | .error .unexpectedEof => r = core.result.Result.Err Error.UnexpectedEof
+            | .error .invalidHeader => r = core.result.Result.Err Error.InvalidHeader
+            | .ok h => ∃ hdr, r = core.result.Result.Ok hdr ∧ toHeaderSpec hdr = h ∧ isValidHeaderSpec h = true ⦄ := by
+      intro ps hps_eq
+      step*
+      · -- max_payload_fraction != 64
+        have hne : max_payload_fraction ≠ 64#u8 := bne_iff_ne.mp ‹(max_payload_fraction != 64#u8) = true›
+        have hf : (bs.getD 21 0 != 64) = true := by
+          rw [getD_map_eq input 21 (by omega), ← max_payload_fraction_post]
+          exact u8_bne_true_of_ne max_payload_fraction 64#u8 hne
+        unfold specDecodeHeader
+        simp only [hge, hmagic_bne, hf, Bool.true_or, Bool.false_eq_true, ↓reduceIte]
+      · -- min_payload_fraction != 32
+        have hne : min_payload_fraction ≠ 32#u8 := bne_iff_ne.mp ‹(min_payload_fraction != 32#u8) = true›
+        have hf : (bs.getD 22 0 != 32) = true := by
+          rw [getD_map_eq input 22 (by omega), ← min_payload_fraction_post]
+          exact u8_bne_true_of_ne min_payload_fraction 32#u8 hne
+        unfold specDecodeHeader
+        simp only [hge, hmagic_bne, hf, Bool.true_or, Bool.or_true, Bool.false_eq_true, ↓reduceIte]
+      · -- leaf_payload_fraction != 32
+        have hne : leaf_payload_fraction ≠ 32#u8 := bne_iff_ne.mp ‹(leaf_payload_fraction != 32#u8) = true›
+        have hf : (bs.getD 23 0 != 32) = true := by
+          rw [getD_map_eq input 23 (by omega), ← leaf_payload_fraction_post]
+          exact u8_bne_true_of_ne leaf_payload_fraction 32#u8 hne
+        unfold specDecodeHeader
+        simp only [hge, hmagic_bne, hf, Bool.or_true, Bool.false_eq_true, ↓reduceIte]
+      · -- reserved zeroes ok + is_valid_header ok
+        have h21 : max_payload_fraction = 64#u8 := by
+          by_contra hne; exact ‹¬(max_payload_fraction != 64#u8) = true› (bne_iff_ne.mpr hne)
+        have h22 : min_payload_fraction = 32#u8 := by
+          by_contra hne; exact ‹¬(min_payload_fraction != 32#u8) = true› (bne_iff_ne.mpr hne)
+        have h23 : leaf_payload_fraction = 32#u8 := by
+          by_contra hne; exact ‹¬(leaf_payload_fraction != 32#u8) = true› (bne_iff_ne.mpr hne)
+        have hf21 : (bs.getD 21 0 != 64) = false := by
+          rw [getD_map_eq input 21 (by omega), ← max_payload_fraction_post, h21]; rfl
+        have hf22 : (bs.getD 22 0 != 32) = false := by
+          rw [getD_map_eq input 22 (by omega), ← min_payload_fraction_post, h22]; rfl
+        have hf23 : (bs.getD 23 0 != 32) = false := by
+          rw [getD_map_eq input 23 (by omega), ← leaf_payload_fraction_post, h23]; rfl
+        have hrz : ((bs.drop 72).take 20 != List.replicate 20 (0 : UInt8)) = false := by
+          rw [bne, (reserved_zeroes_iff input (by omega)).mpr (b1_post.mp ‹b1 = true›)]; rfl
+        let hdr : DatabaseHeader :=
+          { page_size := ps, write_version := write_version, read_version := read_version,
+            reserved_space := reserved_space, file_change_counter := i1, database_size_pages := i2,
+            first_freelist_trunk_page := i3, total_freelist_pages := i4, schema_cookie := i5,
+            schema_format := i6, default_page_cache_size := i7, largest_root_btree_page := i8,
+            text_encoding := i9, user_version := i10, incremental_vacuum_mode := i11,
+            application_id := i12, version_valid_for := i13, sqlite_version_number := i14 }
+        have hspec_eq :
+            ({ pageSize := if readU16BeSpec bs 16 == 1 then 65536 else (readU16BeSpec bs 16).toUInt32
+             , writeVersion := bs.getD 18 0
+             , readVersion := bs.getD 19 0
+             , reservedSpace := bs.getD 20 0
+             , fileChangeCounter := readU32BeSpec bs 24
+             , databaseSizePages := readU32BeSpec bs 28
+             , firstFreelistTrunkPage := readU32BeSpec bs 32
+             , totalFreelistPages := readU32BeSpec bs 36
+             , schemaCookie := readU32BeSpec bs 40
+             , schemaFormat := readU32BeSpec bs 44
+             , defaultPageCacheSize := readU32BeSpec bs 48
+             , largestRootBtreePage := readU32BeSpec bs 52
+             , textEncoding := readU32BeSpec bs 56
+             , userVersion := readU32BeSpec bs 60
+             , incrementalVacuumMode := readU32BeSpec bs 64
+             , applicationId := readU32BeSpec bs 68
+             , versionValidFor := readU32BeSpec bs 92
+             , sqliteVersionNumber := readU32BeSpec bs 96 } : HeaderSpec) = toHeaderSpec hdr := by
+          unfold toHeaderSpec hdr; dsimp only; congr 1
+          · exact hps_eq.symm
+          · rw [getD_map_eq input 18 (by omega), ← write_version_post]; rfl
+          · rw [getD_map_eq input 19 (by omega), ← read_version_post]; rfl
+          · rw [getD_map_eq input 20 (by omega), ← reserved_space_post]; rfl
+          · exact (readU32BeSpec_eq input 24 i1 (by omega) i1_post).symm
+          · exact (readU32BeSpec_eq input 28 i2 (by omega) i2_post).symm
+          · exact (readU32BeSpec_eq input 32 i3 (by omega) i3_post).symm
+          · exact (readU32BeSpec_eq input 36 i4 (by omega) i4_post).symm
+          · exact (readU32BeSpec_eq input 40 i5 (by omega) i5_post).symm
+          · exact (readU32BeSpec_eq input 44 i6 (by omega) i6_post).symm
+          · exact (readU32BeSpec_eq input 48 i7 (by omega) i7_post).symm
+          · exact (readU32BeSpec_eq input 52 i8 (by omega) i8_post).symm
+          · exact (readU32BeSpec_eq input 56 i9 (by omega) i9_post).symm
+          · exact (readU32BeSpec_eq input 60 i10 (by omega) i10_post).symm
+          · exact (readU32BeSpec_eq input 64 i11 (by omega) i11_post).symm
+          · exact (readU32BeSpec_eq input 68 i12 (by omega) i12_post).symm
+          · exact (readU32BeSpec_eq input 92 i13 (by omega) i13_post).symm
+          · exact (readU32BeSpec_eq input 96 i14 (by omega) i14_post).symm
+        have hv_spec : isValidHeaderSpec (toHeaderSpec hdr) = true :=
+          (validHeader_iff_spec hdr).mp (b2_post.mp ‹b2 = true›)
+        unfold specDecodeHeader
+        simp only [hge, hmagic_bne, hf21, hf22, hf23, hrz, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+        rw [hspec_eq, hv_spec]
+        exact ⟨hdr, rfl, rfl, hv_spec⟩
+      · -- reserved zeroes ok + is_valid_header false
+        have h21 : max_payload_fraction = 64#u8 := by
+          by_contra hne; exact ‹¬(max_payload_fraction != 64#u8) = true› (bne_iff_ne.mpr hne)
+        have h22 : min_payload_fraction = 32#u8 := by
+          by_contra hne; exact ‹¬(min_payload_fraction != 32#u8) = true› (bne_iff_ne.mpr hne)
+        have h23 : leaf_payload_fraction = 32#u8 := by
+          by_contra hne; exact ‹¬(leaf_payload_fraction != 32#u8) = true› (bne_iff_ne.mpr hne)
+        have hf21 : (bs.getD 21 0 != 64) = false := by
+          rw [getD_map_eq input 21 (by omega), ← max_payload_fraction_post, h21]; rfl
+        have hf22 : (bs.getD 22 0 != 32) = false := by
+          rw [getD_map_eq input 22 (by omega), ← min_payload_fraction_post, h22]; rfl
+        have hf23 : (bs.getD 23 0 != 32) = false := by
+          rw [getD_map_eq input 23 (by omega), ← leaf_payload_fraction_post, h23]; rfl
+        have hrz : ((bs.drop 72).take 20 != List.replicate 20 (0 : UInt8)) = false := by
+          rw [bne, (reserved_zeroes_iff input (by omega)).mpr (b1_post.mp ‹b1 = true›)]; rfl
+        let hdr : DatabaseHeader :=
+          { page_size := ps, write_version := write_version, read_version := read_version,
+            reserved_space := reserved_space, file_change_counter := i1, database_size_pages := i2,
+            first_freelist_trunk_page := i3, total_freelist_pages := i4, schema_cookie := i5,
+            schema_format := i6, default_page_cache_size := i7, largest_root_btree_page := i8,
+            text_encoding := i9, user_version := i10, incremental_vacuum_mode := i11,
+            application_id := i12, version_valid_for := i13, sqlite_version_number := i14 }
+        have hspec_eq :
+            ({ pageSize := if readU16BeSpec bs 16 == 1 then 65536 else (readU16BeSpec bs 16).toUInt32
+             , writeVersion := bs.getD 18 0
+             , readVersion := bs.getD 19 0
+             , reservedSpace := bs.getD 20 0
+             , fileChangeCounter := readU32BeSpec bs 24
+             , databaseSizePages := readU32BeSpec bs 28
+             , firstFreelistTrunkPage := readU32BeSpec bs 32
+             , totalFreelistPages := readU32BeSpec bs 36
+             , schemaCookie := readU32BeSpec bs 40
+             , schemaFormat := readU32BeSpec bs 44
+             , defaultPageCacheSize := readU32BeSpec bs 48
+             , largestRootBtreePage := readU32BeSpec bs 52
+             , textEncoding := readU32BeSpec bs 56
+             , userVersion := readU32BeSpec bs 60
+             , incrementalVacuumMode := readU32BeSpec bs 64
+             , applicationId := readU32BeSpec bs 68
+             , versionValidFor := readU32BeSpec bs 92
+             , sqliteVersionNumber := readU32BeSpec bs 96 } : HeaderSpec) = toHeaderSpec hdr := by
+          unfold toHeaderSpec hdr; dsimp only; congr 1
+          · exact hps_eq.symm
+          · rw [getD_map_eq input 18 (by omega), ← write_version_post]; rfl
+          · rw [getD_map_eq input 19 (by omega), ← read_version_post]; rfl
+          · rw [getD_map_eq input 20 (by omega), ← reserved_space_post]; rfl
+          · exact (readU32BeSpec_eq input 24 i1 (by omega) i1_post).symm
+          · exact (readU32BeSpec_eq input 28 i2 (by omega) i2_post).symm
+          · exact (readU32BeSpec_eq input 32 i3 (by omega) i3_post).symm
+          · exact (readU32BeSpec_eq input 36 i4 (by omega) i4_post).symm
+          · exact (readU32BeSpec_eq input 40 i5 (by omega) i5_post).symm
+          · exact (readU32BeSpec_eq input 44 i6 (by omega) i6_post).symm
+          · exact (readU32BeSpec_eq input 48 i7 (by omega) i7_post).symm
+          · exact (readU32BeSpec_eq input 52 i8 (by omega) i8_post).symm
+          · exact (readU32BeSpec_eq input 56 i9 (by omega) i9_post).symm
+          · exact (readU32BeSpec_eq input 60 i10 (by omega) i10_post).symm
+          · exact (readU32BeSpec_eq input 64 i11 (by omega) i11_post).symm
+          · exact (readU32BeSpec_eq input 68 i12 (by omega) i12_post).symm
+          · exact (readU32BeSpec_eq input 92 i13 (by omega) i13_post).symm
+          · exact (readU32BeSpec_eq input 96 i14 (by omega) i14_post).symm
+        have hv_false : isValidHeaderSpec (toHeaderSpec hdr) = false :=
+          Bool.eq_false_iff.mpr (fun hv => ‹¬b2 = true› (b2_post.mpr ((validHeader_iff_spec hdr).mpr hv)))
+        unfold specDecodeHeader
+        simp only [hge, hmagic_bne, hf21, hf22, hf23, hrz, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+        rw [hspec_eq, hv_false]; simp
+      · -- reserved zeroes failed
+        have h21 : max_payload_fraction = 64#u8 := by
+          by_contra hne; exact ‹¬(max_payload_fraction != 64#u8) = true› (bne_iff_ne.mpr hne)
+        have h22 : min_payload_fraction = 32#u8 := by
+          by_contra hne; exact ‹¬(min_payload_fraction != 32#u8) = true› (bne_iff_ne.mpr hne)
+        have h23 : leaf_payload_fraction = 32#u8 := by
+          by_contra hne; exact ‹¬(leaf_payload_fraction != 32#u8) = true› (bne_iff_ne.mpr hne)
+        have hf21 : (bs.getD 21 0 != 64) = false := by
+          rw [getD_map_eq input 21 (by omega), ← max_payload_fraction_post, h21]; rfl
+        have hf22 : (bs.getD 22 0 != 32) = false := by
+          rw [getD_map_eq input 22 (by omega), ← min_payload_fraction_post, h22]; rfl
+        have hf23 : (bs.getD 23 0 != 32) = false := by
+          rw [getD_map_eq input 23 (by omega), ← leaf_payload_fraction_post, h23]; rfl
+        have hrz : ((bs.drop 72).take 20 != List.replicate 20 (0 : UInt8)) = true := by
+          have hnot : ¬(((bs.drop 72).take 20 == List.replicate 20 (0 : UInt8)) = true) :=
+            fun h => ‹¬b1 = true› (b1_post.mpr ((reserved_zeroes_iff input (by omega)).mp h))
+          rw [bne, Bool.eq_false_iff.mpr hnot]; rfl
+        unfold specDecodeHeader
+        simp only [hge, hmagic_bne, hf21, hf22, hf23, hrz, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+    by_cases hps1 : page_size_raw = 1#u16
+    · simp only [hps1, ↓reduceIte, bind_ok]
+      have h1 : (readU16BeSpec bs 16 == 1) = true := by rw [← hps_spec, hps1]; rfl
+      exact hps_branch 65536#u32 (by simp [h1])
+    · simp only [hps1, ↓reduceIte, bind_ok]
+      have hne1 : (readU16BeSpec bs 16 == 1) = false := by
+        apply Bool.eq_false_iff.mpr
+        rw [← hps_spec]
+        intro h1
+        rw [beq_iff_eq] at h1
+        apply hps1
+        apply UScalar.eq_of_val_eq
+        exact congrArg UInt16.toNat h1
+      exact hps_branch (UScalar.cast .U32 page_size_raw) (by
+        simp only [hne1, Bool.false_eq_true, ↓reduceIte]
+        rw [← hps_spec]
+        rfl)
+  · -- magic failed
+    have hlen100 : 100 ≤ input.val.length := by scalar_tac
+    have hge : ¬(bs.length < sqliteHeaderSize) := by unfold sqliteHeaderSize; omega
+    have hmagic_false : (bs.take 16 != sqliteHeaderMagicBytes) = true := by
+      have hnot : ¬((bs.take 16 == sqliteHeaderMagicBytes) = true) :=
+        fun h => ‹¬b = true› (b_post.mpr ((magic_take16_iff input (by omega)).mp h))
+      simp [bne, Bool.eq_false_iff.mpr hnot]
+    unfold specDecodeHeader; simp only [hge, hmagic_false, ↓reduceIte]
 
 end VSqlite.Proofs.Header
