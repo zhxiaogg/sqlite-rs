@@ -1,0 +1,11 @@
+name = "vsqlite"
+version = "0.1.0"
+defaultTargets = ["Specs", "Proofs"]
+
+[[lean_lib]]
+name = "Specs"
+srcDir = "specs"
+
+[[lean_lib]]
+name = "Proofs"
+srcDir = "proofs"

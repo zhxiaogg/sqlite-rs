@@ -1,0 +1,4 @@
+/-
+  Root module for human-owned Lean 4 specifications (`Specs`).
+-/
+import Specs.Core

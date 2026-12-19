@@ -1,0 +1,31 @@
+name: CI — Verification Audit & Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    name: Rust Tests, Lean 4 Build & Anti-Cheating Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Lean 4 (elan)
+        uses: leanprover/lean-action@v1
+        with:
+          build: false
+
+      - name: Run cargo test --workspace
+        run: cargo test --workspace
+
+      - name: Run anti-cheating verification audit
+        run: ./ci/audit.sh

@@ -1,0 +1,21 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+
+# Lean 4 / Lake
+/.lake/
+/lake-packages/
+*.olean
+*.ilean
+*.trace
+
+# Aeneas / Charon generated artifacts (when not explicitly committed)
+*.llbc
+
+# OS & editor files
+.DS_Store
+*.swp
+*.swo
+*~
+.vscode/
+.idea/

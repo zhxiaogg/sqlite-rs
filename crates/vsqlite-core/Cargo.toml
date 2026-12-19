@@ -1,0 +1,11 @@
+[package]
+name = "vsqlite-core"
+version = "0.1.0"
+description = "Formally verified, no_std-friendly SQLite3 storage core"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+std = []
