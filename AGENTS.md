@@ -32,11 +32,11 @@ Changes to the following paths **must be explicitly authored or line-by-line app
 1. **No proof cheating:** The following constructs are **strictly forbidden** in `specs/` and `proofs/` and are rejected by `ci/audit.sh`:
    - `sorry` (or `admit`)
    - Custom `axiom` declarations
-   - `native_decide` (bypasses the Lean kernel via compiled code)
+   - `native_decide`, `bv_decide`, and other native-evaluation proof tactics (which can introduce compiler/reflection axioms rather than purely kernel-checked proof terms)
    - `@[implemented_by ...]`
    - `@[extern ...]`
 2. **Spec/Proof separation:** `proofs/` imports `specs/` and proves the stated theorems. Do not duplicate or redefine weaker copies of spec types inside `proofs/` to circumvent a theorem.
-3. **Kernel-checked proofs only:** All theorems must build cleanly with `lake build` under the pinned `lean-toolchain`.
+3. **Kernel-checked proofs only:** All theorems must build cleanly with `lake build` under the pinned `lean-toolchain`. After the build, `ci/check_axioms.lean` audits every declaration in `VSqlite.Proofs.*` and `VSqlite.Specs.*`, including its transitive dependencies. The only permitted axioms are `propext`, `Classical.choice`, and `Quot.sound`; `Lean.ofReduceBool`, `Lean.trustCompiler`, `sorryAx`, custom/native axioms, and every other non-standard dependency must fail the audit. The declaration and violation counts are included in the Verification Receipt.
 
 ---
 
@@ -59,10 +59,11 @@ Every pull request must include the output of `./ci/audit.sh` in its PR descript
 
 - **Commit:** `<git-sha>`
 - **Audit Script (`./ci/audit.sh`):** PASS
-- **Forbidden Lean 4 Patterns (`specs/`, `proofs/`):** 0 violations (`sorry`, `axiom`, `native_decide`, `@[implemented_by]`, `@[extern]`)
+- **Forbidden Lean 4 Patterns (`specs/`, `proofs/`):** 0 violations (`sorry`, `axiom`, `native_decide`, `bv_decide`, `@[implemented_by]`, `@[extern]`)
 - **Unsafe Rust Audit (`crates/vsqlite-core/`):** 0 violations (`#![forbid(unsafe_code)]` verified)
 - **Rust Tests (`cargo test --workspace`):** PASS
 - **Lean 4 Build (`lake build`):** PASS (`Lean v4.37.1`)
+- **Lean 4 Axiom Audit:** `<N>` declarations checked, 0 non-standard axioms (only `propext`, `Classical.choice`, `Quot.sound` permitted)
 - **Human-Owned Files Modified:** None / List of files (`specs/...`, `THREAT_MODEL.md`, etc.)
 ```
 
