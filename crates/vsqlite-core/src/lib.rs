@@ -9,16 +9,23 @@
 #[cfg(any(test, feature = "std"))]
 extern crate std;
 
+pub mod header;
+pub mod varint;
 pub mod vfs;
 pub mod wal_codec;
 
+pub use header::{
+    decode_header, encode_header, is_valid_header, DatabaseHeader, MIN_USABLE_PAGE_SIZE,
+    SQLITE_HEADER_SIZE,
+};
+pub use varint::{decode_varint, encode_varint};
 pub use vfs::IoError;
 pub use wal_codec::{
-    WAL_FORMAT_VERSION, WAL_FRAME_HEADER_CHECKSUM_PREFIX_SIZE, WAL_FRAME_HEADER_SIZE,
-    WAL_HEADER_CHECKSUM_PREFIX_SIZE, WAL_HEADER_SIZE, WAL_MAGIC_BE, WAL_MAGIC_LE,
-    WalChecksumEndian, WalFrameHeader, WalHeader, decode_wal_frame_header, decode_wal_header,
-    encode_wal_frame_header, encode_wal_header, is_valid_page_size, verify_wal_frame_checksum,
-    wal_checksum,
+    decode_wal_frame_header, decode_wal_header, encode_wal_frame_header, encode_wal_header,
+    is_valid_page_size, verify_wal_frame_checksum, wal_checksum, WalChecksumEndian,
+    WalFrameHeader, WalHeader, WAL_FORMAT_VERSION, WAL_FRAME_HEADER_CHECKSUM_PREFIX_SIZE,
+    WAL_FRAME_HEADER_SIZE, WAL_HEADER_CHECKSUM_PREFIX_SIZE, WAL_HEADER_SIZE, WAL_MAGIC_BE,
+    WAL_MAGIC_LE,
 };
 
 /// SQLite3 database header magic string (`"SQLite format 3\0"`).
