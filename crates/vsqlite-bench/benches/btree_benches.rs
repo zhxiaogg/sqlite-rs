@@ -1,10 +1,11 @@
-use criterion::{black_box, criterion_group, criterion_main, Criterion};
+use criterion::{black_box, criterion_group, criterion_main, BatchSize, Criterion};
 use vsqlite_core::{
-    alloc_cell, encode_interior_index_cell, encode_interior_table_cell, encode_leaf_index_cell,
-    encode_leaf_table_cell, encode_page, encode_record, insert_index_binary, insert_table,
-    lookup_index_binary, lookup_table, scan_index_binary, scan_table, validate_tree_binary,
-    FreelistState, KeyBound, PageConfig, PageKind, PageNo, PageSliceStore, Pager, PagerPageStore,
-    RecordValue, SlottedPage, VecPageStore,
+    alloc_cell, delete_index_binary, delete_table, encode_interior_index_cell,
+    encode_interior_table_cell, encode_leaf_index_cell, encode_leaf_table_cell, encode_page,
+    encode_record, insert_index_binary, insert_table, lookup_index_binary, lookup_table,
+    scan_index_binary, scan_table, validate_tree_binary, FreelistState, KeyBound, PageConfig,
+    PageKind, PageNo, PageSliceStore, Pager, PagerPageStore, RecordValue, SlottedPage, TreeKind,
+    VecPageStore,
 };
 use vsqlite_vfs::SimDisk;
 
@@ -400,6 +401,149 @@ fn bench_index_bulk_insert_rand_500(c: &mut Criterion) {
     });
 }
 
+fn populated_table_store(count: usize) -> (VecPageStore, FreelistState, PageNo) {
+    let (mut store, mut fl, root) = empty_store_for_insert(PageKind::LeafTable);
+    for id in 1..=count as i64 {
+        let payload = table_row_payload(id);
+        insert_table(&mut store, &mut fl, root, id, &payload).expect("seed table row");
+    }
+    let validated = validate_tree_binary(&mut store, root, TreeKind::Table)
+        .expect("seeded table tree valid");
+    assert!(validated.height >= 1, "seeded table tree must be multi-level");
+    assert_eq!(validated.entry_count, count);
+    (store, fl, root)
+}
+
+fn populated_index_store(count: usize) -> (VecPageStore, FreelistState, PageNo) {
+    let (mut store, mut fl, root) = empty_store_for_insert(PageKind::LeafIndex);
+    for id in 1..=count as i64 {
+        let payload = index_key_payload(id);
+        insert_index_binary(&mut store, &mut fl, root, &payload).expect("seed index entry");
+    }
+    let validated = validate_tree_binary(&mut store, root, TreeKind::Index)
+        .expect("seeded index tree valid");
+    assert!(validated.height >= 1, "seeded index tree must be multi-level");
+    assert_eq!(validated.entry_count, count);
+    (store, fl, root)
+}
+
+fn bench_table_bulk_delete_seq_500(c: &mut Criterion) {
+    let (base_store, base_fl, root) = populated_table_store(BULK_INSERT_COUNT);
+
+    c.bench_function("btree_table_bulk_delete_seq_500", |b| {
+        b.iter_batched(
+            || (base_store.clone(), base_fl),
+            |(mut store, mut fl)| {
+                for rowid in 1..=BULK_INSERT_COUNT as i64 {
+                    let out = delete_table(&mut store, &mut fl, root, rowid)
+                        .expect("delete_table seq");
+                    black_box(out);
+                }
+                black_box(fl.total_free);
+            },
+            BatchSize::SmallInput,
+        );
+    });
+}
+
+fn bench_table_mixed_insert_delete_500(c: &mut Criterion) {
+    let (base_store, base_fl, root) = populated_table_store(BULK_INSERT_COUNT);
+    let half = BULK_INSERT_COUNT / 2;
+    let del_ids: Vec<i64> = shuffled_rowids(BULK_INSERT_COUNT)
+        .into_iter()
+        .take(half)
+        .collect();
+    let ins_rows: Vec<(i64, Vec<u8>)> = (0..half as i64)
+        .map(|i| {
+            let id = BULK_INSERT_COUNT as i64 + 1 + i;
+            (id, table_row_payload(id))
+        })
+        .collect();
+
+    c.bench_function("btree_table_mixed_insert_delete_500", |b| {
+        b.iter_batched(
+            || (base_store.clone(), base_fl),
+            |(mut store, mut fl)| {
+                for i in 0..half {
+                    let del_out = delete_table(&mut store, &mut fl, root, del_ids[i])
+                        .expect("mixed delete_table");
+                    black_box(del_out);
+                    let (ins_id, ref payload) = ins_rows[i];
+                    let ins_out = insert_table(&mut store, &mut fl, root, ins_id, payload)
+                        .expect("mixed insert_table");
+                    black_box(ins_out);
+                    let found = lookup_table(&mut store, root, ins_id)
+                        .expect("mixed lookup_table");
+                    black_box(found);
+                }
+                black_box(fl.total_free);
+            },
+            BatchSize::SmallInput,
+        );
+    });
+}
+
+fn bench_index_bulk_delete_seq_500(c: &mut Criterion) {
+    let (base_store, base_fl, root) = populated_index_store(BULK_INSERT_COUNT);
+    let keys: Vec<Vec<RecordValue>> = (1..=BULK_INSERT_COUNT as i64)
+        .map(index_key_values)
+        .collect();
+
+    c.bench_function("btree_index_bulk_delete_seq_500", |b| {
+        b.iter_batched(
+            || (base_store.clone(), base_fl),
+            |(mut store, mut fl)| {
+                for key in &keys {
+                    let out = delete_index_binary(&mut store, &mut fl, root, key.as_slice())
+                        .expect("delete_index_binary seq");
+                    black_box(out);
+                }
+                black_box(fl.total_free);
+            },
+            BatchSize::SmallInput,
+        );
+    });
+}
+
+fn bench_index_mixed_insert_delete_500(c: &mut Criterion) {
+    let (base_store, base_fl, root) = populated_index_store(BULK_INSERT_COUNT);
+    let half = BULK_INSERT_COUNT / 2;
+    let del_keys: Vec<Vec<RecordValue>> = shuffled_rowids(BULK_INSERT_COUNT)
+        .into_iter()
+        .take(half)
+        .map(index_key_values)
+        .collect();
+    let ins_entries: Vec<(Vec<u8>, Vec<RecordValue>)> = (0..half as i64)
+        .map(|i| {
+            let id = BULK_INSERT_COUNT as i64 + 1 + i;
+            (index_key_payload(id), index_key_values(id))
+        })
+        .collect();
+
+    c.bench_function("btree_index_mixed_insert_delete_500", |b| {
+        b.iter_batched(
+            || (base_store.clone(), base_fl),
+            |(mut store, mut fl)| {
+                for i in 0..half {
+                    let del_out =
+                        delete_index_binary(&mut store, &mut fl, root, del_keys[i].as_slice())
+                            .expect("mixed delete_index_binary");
+                    black_box(del_out);
+                    let (ref payload, ref key) = ins_entries[i];
+                    let ins_out = insert_index_binary(&mut store, &mut fl, root, payload)
+                        .expect("mixed insert_index_binary");
+                    black_box(ins_out);
+                    let found = lookup_index_binary(&mut store, root, key.as_slice())
+                        .expect("mixed lookup_index_binary");
+                    black_box(found);
+                }
+                black_box(fl.total_free);
+            },
+            BatchSize::SmallInput,
+        );
+    });
+}
+
 criterion_group!(
     btree_benches,
     bench_table_point_lookup,
@@ -410,5 +554,9 @@ criterion_group!(
     bench_table_bulk_insert_rand_500,
     bench_index_bulk_insert_seq_500,
     bench_index_bulk_insert_rand_500,
+    bench_table_bulk_delete_seq_500,
+    bench_table_mixed_insert_delete_500,
+    bench_index_bulk_delete_seq_500,
+    bench_index_mixed_insert_delete_500,
 );
 criterion_main!(btree_benches);

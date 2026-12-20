@@ -4,6 +4,7 @@
 pub mod arena;
 pub mod cell;
 pub mod cursor;
+pub mod delete;
 pub mod freelist;
 pub mod insert;
 pub mod key;
@@ -23,6 +24,10 @@ pub use cell::{
 pub use cursor::{
     lookup_index, lookup_index_binary, lookup_table, scan_index, scan_index_binary, scan_table,
     BTreeCursor, IndexEntry, KeyBound, TableEntry,
+};
+pub use delete::{
+    delete_index, delete_index_binary, delete_index_tx, delete_index_tx_binary, delete_table,
+    delete_table_tx, DeleteOutcome,
 };
 pub use freelist::{
     alloc_page, decode_trunk_page, default_freelist_fuel, encode_trunk_page, free_page,
