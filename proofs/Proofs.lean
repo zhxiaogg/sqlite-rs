@@ -11,3 +11,9 @@ import Proofs.PagerCache
 import Proofs.WalCommit
 import Proofs.WalRecovery
 import Proofs.Checkpoint
+import Proofs.BTree.Cell
+import Proofs.BTree.PageDecode
+import Proofs.BTree.PageBuf
+import Proofs.BTree.PageRoundtrip
+import Proofs.BTree.PageDefrag
+import Proofs.BTree.PageAlloc

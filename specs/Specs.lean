@@ -10,3 +10,5 @@ import Specs.PagerState
 import Specs.WalLog
 import Specs.CrashRefinement
 import Specs.Checkpoint
+import Specs.BTree.Cell
+import Specs.BTree.Page
