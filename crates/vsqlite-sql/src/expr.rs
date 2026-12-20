@@ -14,6 +14,7 @@ use crate::SqlError;
 #[derive(Debug, Clone, Copy)]
 pub struct RowContext<'a> {
     pub rowid: Option<i64>,
+    pub table_rowids: &'a [Option<i64>],
     pub values: &'a [Value],
     pub params: &'a [Value],
 }
@@ -23,7 +24,18 @@ impl<'a> RowContext<'a> {
     pub const fn empty(params: &'a [Value]) -> Self {
         Self {
             rowid: None,
+            table_rowids: &[],
             values: &[],
+            params,
+        }
+    }
+
+    /// Context for a single-table row.
+    pub const fn single(rowid: Option<i64>, values: &'a [Value], params: &'a [Value]) -> Self {
+        Self {
+            rowid,
+            table_rowids: &[],
+            values,
             params,
         }
     }
@@ -36,6 +48,14 @@ pub fn eval_expr(expr: &BoundExpr, ctx: &RowContext<'_>) -> Result<Value, SqlErr
         BoundExpr::Column(target) => match target {
             ColumnTarget::Slot(idx) => Ok(ctx.values.get(*idx).cloned().unwrap_or(Value::Null)),
             ColumnTarget::Rowid => Ok(ctx.rowid.map(Value::Integer).unwrap_or(Value::Null)),
+            ColumnTarget::TableRowid(idx) => Ok(ctx
+                .table_rowids
+                .get(*idx)
+                .copied()
+                .flatten()
+                .or(if *idx == 0 { ctx.rowid } else { None })
+                .map(Value::Integer)
+                .unwrap_or(Value::Null)),
         },
         BoundExpr::Param(idx) => Ok(ctx.params.get(*idx).cloned().unwrap_or(Value::Null)),
         BoundExpr::UnaryOp { op, expr } => {
@@ -90,6 +110,11 @@ pub fn eval_expr(expr: &BoundExpr, ctx: &RowContext<'_>) -> Result<Value, SqlErr
                 Ok(Value::Integer(if *negated { 1 } else { 0 }))
             }
         }
+        BoundExpr::InSubquery { .. }
+        | BoundExpr::ScalarSubquery(_)
+        | BoundExpr::Exists { .. } => Err(SqlError::Exec(
+            "unresolved subquery expression reached eval_expr".into(),
+        )),
         BoundExpr::Like {
             expr,
             pattern,

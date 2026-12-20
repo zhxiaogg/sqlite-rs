@@ -45,3 +45,4 @@ import Proofs.Record
 import Proofs.Sql.TxState
 import Proofs.Sql.Value
 import Proofs.Sql.ExecSafety
+import Proofs.Sql.IndexMaint

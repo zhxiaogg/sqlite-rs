@@ -35,6 +35,7 @@ impl Operator for EmptyRowOp {
             self.done = true;
             Ok(Some(ExecRow {
                 rowid: None,
+                table_rowids: Vec::new(),
                 values: Vec::new(),
             }))
         }
@@ -56,6 +57,7 @@ impl TableScanOp {
             let values = decode_table_row(table, rowid, &payload)?;
             decoded.push(ExecRow {
                 rowid: Some(rowid),
+                table_rowids: vec![Some(rowid)],
                 values,
             });
         }
@@ -97,6 +99,7 @@ impl RowidLookupOp {
                 let values = decode_table_row(table, rowid, &payload)?;
                 Some(ExecRow {
                     rowid: Some(rowid),
+                    table_rowids: vec![Some(rowid)],
                     values,
                 })
             }

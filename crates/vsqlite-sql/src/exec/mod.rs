@@ -4,6 +4,8 @@
 pub mod ddl;
 pub mod dml;
 pub mod filter;
+pub mod index;
+pub mod join;
 pub mod limit;
 pub mod project;
 pub mod scan;
@@ -11,12 +13,14 @@ pub mod sort;
 
 use vsqlite_core::{decode_record, encode_record, BTreePageStore, RecordValue};
 
-use crate::binder::BoundTable;
-use crate::plan::QueryPlan;
+use crate::binder::{BoundExpr, BoundOrderBy, BoundProjection, BoundTable};
+use crate::plan::{plan_select, IndexColumnBound, QueryPlan};
 use crate::value::Value;
 use crate::SqlError;
 
 use filter::FilterOp;
+use index::{BookmarkLookupOp, IndexRangeScanOp, IndexScanOp};
+use join::{HashJoinOp, NestedLoopJoinOp};
 use limit::LimitOp;
 use project::{DistinctOp, ProjectOp};
 use scan::{EmptyRowOp, RowidLookupOp, TableScanOp};
@@ -26,6 +30,7 @@ use sort::SortOp;
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExecRow {
     pub rowid: Option<i64>,
+    pub table_rowids: Vec<Option<i64>>,
     pub values: Vec<Value>,
 }
 
@@ -50,7 +55,8 @@ pub fn execute_plan<S: BTreePageStore>(
     Ok(rows)
 }
 
-/// Recursively materializes a [`QueryPlan`] into a boxed pull-based [`Operator`] tree.
+/// Recursively materializes a [`QueryPlan`] into a boxed pull-based [`Operator`] tree,
+/// resolving any uncorrelated scalar/`IN`/`EXISTS` subqueries along the way.
 pub fn build_operator<S: BTreePageStore>(
     plan: &QueryPlan,
     store: &mut S,
@@ -60,31 +66,132 @@ pub fn build_operator<S: BTreePageStore>(
         QueryPlan::EmptyRow => Ok(Box::new(EmptyRowOp::new())),
         QueryPlan::TableScan { table } => Ok(Box::new(TableScanOp::new(store, table)?)),
         QueryPlan::RowidLookup { table, rowid_expr } => {
-            Ok(Box::new(RowidLookupOp::new(store, table, rowid_expr, params)?))
+            let resolved = resolve_subqueries_in_expr(rowid_expr, store, params)?;
+            Ok(Box::new(RowidLookupOp::new(store, table, &resolved, params)?))
+        }
+        QueryPlan::IndexScan { index, .. } => Ok(Box::new(IndexScanOp::new(store, index)?)),
+        QueryPlan::IndexRangeScan {
+            index,
+            eq_prefix,
+            lower,
+            upper,
+            ..
+        } => {
+            let mut res_eq = Vec::with_capacity(eq_prefix.len());
+            for e in eq_prefix {
+                res_eq.push(resolve_subqueries_in_expr(e, store, params)?);
+            }
+            let res_lo = match lower {
+                Some(b) => Some(IndexColumnBound {
+                    expr: resolve_subqueries_in_expr(&b.expr, store, params)?,
+                    inclusive: b.inclusive,
+                }),
+                None => None,
+            };
+            let res_hi = match upper {
+                Some(b) => Some(IndexColumnBound {
+                    expr: resolve_subqueries_in_expr(&b.expr, store, params)?,
+                    inclusive: b.inclusive,
+                }),
+                None => None,
+            };
+            Ok(Box::new(IndexRangeScanOp::new(
+                store,
+                index,
+                &res_eq,
+                res_lo.as_ref(),
+                res_hi.as_ref(),
+                params,
+            )?))
+        }
+        QueryPlan::BookmarkLookup { input, table } => {
+            let child = build_operator(input, store, params)?;
+            Ok(Box::new(BookmarkLookupOp::new(store, child, table)?))
+        }
+        QueryPlan::SubqueryScan { plan } => build_operator(plan, store, params),
+        QueryPlan::NestedLoopJoin {
+            left,
+            right,
+            kind,
+            on,
+            right_col_count,
+        } => {
+            let l_op = build_operator(left, store, params)?;
+            let r_op = build_operator(right, store, params)?;
+            let res_on = on
+                .as_ref()
+                .map(|e| resolve_subqueries_in_expr(e, store, params))
+                .transpose()?;
+            Ok(Box::new(NestedLoopJoinOp::new(
+                l_op,
+                r_op,
+                *kind,
+                res_on,
+                *right_col_count,
+                params.to_vec(),
+            )?))
+        }
+        QueryPlan::HashJoin {
+            left,
+            right,
+            kind,
+            left_keys,
+            right_keys,
+            residual_on,
+            right_col_count,
+        } => {
+            let l_op = build_operator(left, store, params)?;
+            let r_op = build_operator(right, store, params)?;
+            let mut res_lk = Vec::with_capacity(left_keys.len());
+            for e in left_keys {
+                res_lk.push(resolve_subqueries_in_expr(e, store, params)?);
+            }
+            let mut res_rk = Vec::with_capacity(right_keys.len());
+            for e in right_keys {
+                res_rk.push(resolve_subqueries_in_expr(e, store, params)?);
+            }
+            let res_on = residual_on
+                .as_ref()
+                .map(|e| resolve_subqueries_in_expr(e, store, params))
+                .transpose()?;
+            Ok(Box::new(HashJoinOp::new(
+                l_op,
+                r_op,
+                *kind,
+                res_lk,
+                res_rk,
+                res_on,
+                *right_col_count,
+                params.to_vec(),
+            )?))
         }
         QueryPlan::Filter { input, predicate } => {
             let child = build_operator(input, store, params)?;
-            Ok(Box::new(FilterOp::new(
-                child,
-                predicate.clone(),
-                params.to_vec(),
-            )))
+            let resolved = resolve_subqueries_in_expr(predicate, store, params)?;
+            Ok(Box::new(FilterOp::new(child, resolved, params.to_vec())))
         }
         QueryPlan::Sort { input, order_by } => {
             let child = build_operator(input, store, params)?;
-            Ok(Box::new(SortOp::new(
-                child,
-                order_by.clone(),
-                params.to_vec(),
-            )))
+            let mut resolved = Vec::with_capacity(order_by.len());
+            for item in order_by {
+                resolved.push(BoundOrderBy {
+                    expr: resolve_subqueries_in_expr(&item.expr, store, params)?,
+                    order: item.order,
+                    nulls: item.nulls,
+                });
+            }
+            Ok(Box::new(SortOp::new(child, resolved, params.to_vec())))
         }
         QueryPlan::Project { input, projections } => {
             let child = build_operator(input, store, params)?;
-            Ok(Box::new(ProjectOp::new(
-                child,
-                projections.clone(),
-                params.to_vec(),
-            )))
+            let mut resolved = Vec::with_capacity(projections.len());
+            for p in projections {
+                resolved.push(BoundProjection {
+                    name: p.name.clone(),
+                    expr: resolve_subqueries_in_expr(&p.expr, store, params)?,
+                });
+            }
+            Ok(Box::new(ProjectOp::new(child, resolved, params.to_vec())))
         }
         QueryPlan::Distinct { input } => {
             let child = build_operator(input, store, params)?;
@@ -96,12 +203,171 @@ pub fn build_operator<S: BTreePageStore>(
             offset,
         } => {
             let child = build_operator(input, store, params)?;
+            let res_lim = limit
+                .as_ref()
+                .map(|e| resolve_subqueries_in_expr(e, store, params))
+                .transpose()?;
+            let res_off = offset
+                .as_ref()
+                .map(|e| resolve_subqueries_in_expr(e, store, params))
+                .transpose()?;
             Ok(Box::new(LimitOp::new(
                 child,
-                limit.as_ref(),
-                offset.as_ref(),
+                res_lim.as_ref(),
+                res_off.as_ref(),
                 params,
             )?))
+        }
+    }
+}
+
+/// Evaluates uncorrelated scalar, `IN (SELECT ...)`, and `EXISTS (SELECT ...)`
+/// subqueries inside a [`BoundExpr`], substituting their materialized values.
+pub fn resolve_subqueries_in_expr<S: BTreePageStore>(
+    expr: &BoundExpr,
+    store: &mut S,
+    params: &[Value],
+) -> Result<BoundExpr, SqlError> {
+    match expr {
+        BoundExpr::Literal(_) | BoundExpr::Column(_) | BoundExpr::Param(_) => Ok(expr.clone()),
+        BoundExpr::ScalarSubquery(sub) => {
+            let sub_plan = plan_select(sub);
+            let rows = execute_plan(&sub_plan, store, params)?;
+            let val = rows
+                .into_iter()
+                .next()
+                .and_then(|mut r| r.drain(..).next())
+                .unwrap_or(Value::Null);
+            Ok(BoundExpr::Literal(val))
+        }
+        BoundExpr::InSubquery {
+            expr,
+            subquery,
+            negated,
+        } => {
+            let resolved_lhs = resolve_subqueries_in_expr(expr, store, params)?;
+            let sub_plan = plan_select(subquery);
+            let rows = execute_plan(&sub_plan, store, params)?;
+            let list = rows
+                .into_iter()
+                .map(|mut r| BoundExpr::Literal(r.drain(..).next().unwrap_or(Value::Null)))
+                .collect();
+            Ok(BoundExpr::InList {
+                expr: Box::new(resolved_lhs),
+                list,
+                negated: *negated,
+            })
+        }
+        BoundExpr::Exists { subquery, negated } => {
+            let sub_plan = plan_select(subquery);
+            let rows = execute_plan(&sub_plan, store, params)?;
+            let exists = !rows.is_empty();
+            let res = if *negated { !exists } else { exists };
+            Ok(BoundExpr::Literal(Value::Integer(if res { 1 } else { 0 })))
+        }
+        BoundExpr::UnaryOp { op, expr } => Ok(BoundExpr::UnaryOp {
+            op: *op,
+            expr: Box::new(resolve_subqueries_in_expr(expr, store, params)?),
+        }),
+        BoundExpr::BinaryOp { left, op, right } => Ok(BoundExpr::BinaryOp {
+            left: Box::new(resolve_subqueries_in_expr(left, store, params)?),
+            op: *op,
+            right: Box::new(resolve_subqueries_in_expr(right, store, params)?),
+        }),
+        BoundExpr::IsNull { expr, negated } => Ok(BoundExpr::IsNull {
+            expr: Box::new(resolve_subqueries_in_expr(expr, store, params)?),
+            negated: *negated,
+        }),
+        BoundExpr::Between {
+            expr,
+            low,
+            high,
+            negated,
+        } => Ok(BoundExpr::Between {
+            expr: Box::new(resolve_subqueries_in_expr(expr, store, params)?),
+            low: Box::new(resolve_subqueries_in_expr(low, store, params)?),
+            high: Box::new(resolve_subqueries_in_expr(high, store, params)?),
+            negated: *negated,
+        }),
+        BoundExpr::InList {
+            expr,
+            list,
+            negated,
+        } => {
+            let res_lhs = resolve_subqueries_in_expr(expr, store, params)?;
+            let mut res_list = Vec::with_capacity(list.len());
+            for item in list {
+                res_list.push(resolve_subqueries_in_expr(item, store, params)?);
+            }
+            Ok(BoundExpr::InList {
+                expr: Box::new(res_lhs),
+                list: res_list,
+                negated: *negated,
+            })
+        }
+        BoundExpr::Like {
+            expr,
+            pattern,
+            escape,
+            negated,
+        } => Ok(BoundExpr::Like {
+            expr: Box::new(resolve_subqueries_in_expr(expr, store, params)?),
+            pattern: Box::new(resolve_subqueries_in_expr(pattern, store, params)?),
+            escape: escape
+                .as_ref()
+                .map(|e| resolve_subqueries_in_expr(e, store, params).map(Box::new))
+                .transpose()?,
+            negated: *negated,
+        }),
+        BoundExpr::Case {
+            operand,
+            when_clauses,
+            else_clause,
+        } => {
+            let res_op = operand
+                .as_ref()
+                .map(|e| resolve_subqueries_in_expr(e, store, params).map(Box::new))
+                .transpose()?;
+            let mut res_whens = Vec::with_capacity(when_clauses.len());
+            for (w, t) in when_clauses {
+                res_whens.push((
+                    resolve_subqueries_in_expr(w, store, params)?,
+                    resolve_subqueries_in_expr(t, store, params)?,
+                ));
+            }
+            let res_else = else_clause
+                .as_ref()
+                .map(|e| resolve_subqueries_in_expr(e, store, params).map(Box::new))
+                .transpose()?;
+            Ok(BoundExpr::Case {
+                operand: res_op,
+                when_clauses: res_whens,
+                else_clause: res_else,
+            })
+        }
+        BoundExpr::Cast {
+            expr,
+            affinity,
+            target_type,
+        } => Ok(BoundExpr::Cast {
+            expr: Box::new(resolve_subqueries_in_expr(expr, store, params)?),
+            affinity: *affinity,
+            target_type: target_type.clone(),
+        }),
+        BoundExpr::FunctionCall {
+            name,
+            args,
+            is_wildcard,
+        } => {
+            let mut res_args = Vec::with_capacity(args.len());
+            for a in args {
+                res_args.push(resolve_subqueries_in_expr(a, store, params)?);
+            }
+            Ok(BoundExpr::FunctionCall {
+                name: name.clone(),
+                args: res_args,
+                is_wildcard: *is_wildcard,
+            })
         }
     }
 }

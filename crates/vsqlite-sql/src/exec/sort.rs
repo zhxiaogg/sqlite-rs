@@ -40,6 +40,7 @@ impl SortOp {
         while let Some(row) = input.next()? {
             let ctx = RowContext {
                 rowid: row.rowid,
+                table_rowids: &row.table_rowids,
                 values: &row.values,
                 params: &self.params,
             };

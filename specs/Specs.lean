@@ -25,3 +25,4 @@ import Specs.Record
 import Specs.Sql.TxState
 import Specs.Sql.Value
 import Specs.Sql.ExecSafety
+import Specs.Sql.IndexMaint

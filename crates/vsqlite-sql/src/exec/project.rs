@@ -34,6 +34,7 @@ impl Operator for ProjectOp {
         };
         let ctx = RowContext {
             rowid: row.rowid,
+            table_rowids: &row.table_rowids,
             values: &row.values,
             params: &self.params,
         };
@@ -43,6 +44,7 @@ impl Operator for ProjectOp {
         }
         Ok(Some(ExecRow {
             rowid: row.rowid,
+            table_rowids: row.table_rowids,
             values: out,
         }))
     }
