@@ -335,6 +335,19 @@ impl<'a, F: DiskFile> PagerPageStore<'a, F> {
         self.pager.unpin(slot).map_err(|_| Error::Corrupt)
     }
 
+    /// Writes a full `page_size`-byte buffer to `page` through the pager and immediately
+    /// unpins the dirty slot.
+    pub fn write_full_page(&mut self, page: PageId, data: &[u8]) -> Result<(), Error> {
+        if !is_in_range(page, self.page_count) || data.len() != self.pager.page_size() {
+            return Err(Error::Corrupt);
+        }
+        let slot = self
+            .pager
+            .write_page(page, data)
+            .map_err(|_| Error::Corrupt)?;
+        self.pager.unpin(slot).map_err(|_| Error::Corrupt)
+    }
+
     /// Allocates a new zeroed page at `page_count + 1` in the pager's dirty cache.
     pub fn extend_zero_page(&mut self) -> Result<PageId, Error> {
         let next = checked_next_page_id(self.page_count)?;

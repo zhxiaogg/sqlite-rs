@@ -14,6 +14,7 @@ use core::cmp::Ordering;
 
 use crate::btree::arena::{is_in_range, page_id, PagerPageStore};
 use crate::btree::cell::{parse_cell, ParsedCell};
+use crate::btree::freelist::FreelistPageStore;
 use crate::btree::key::{compare_record, compare_rowid, BinaryCollation, Collation};
 use crate::btree::overflow::{
     default_overflow_fuel, overflow_page_capacity, overflow_pages_needed, OverflowPageReader,
@@ -52,6 +53,15 @@ pub trait BTreePageStore {
 
     /// Reads the full `page_size()` bytes of 1-based `page_no`.
     fn read_btree_page(&mut self, page_no: u32) -> Result<Vec<u8>, Error>;
+}
+
+/// Writable and extensible page store for B-tree mutation (insertion, splitting,
+/// overflow-chain construction, and freelist page allocation/reclamation).
+///
+/// Implemented for in-memory [`VecPageStore`] and WAL-backed [`PagerPageStore`].
+pub trait BTreePageStoreMut: BTreePageStore + FreelistPageStore {
+    /// Writes the full `page_size()` bytes of 1-based `page_no`.
+    fn write_btree_page(&mut self, page_no: u32, data: &[u8]) -> Result<(), Error>;
 }
 
 impl BTreePageStore for PageSliceStore<'_> {
@@ -104,6 +114,21 @@ impl BTreePageStore for VecPageStore {
     }
 }
 
+impl BTreePageStoreMut for VecPageStore {
+    fn write_btree_page(&mut self, page_no: u32, data: &[u8]) -> Result<(), Error> {
+        let ps = BTreePageStore::page_size(self) as usize;
+        if page_no == 0 || data.len() != ps {
+            return Err(Error::Corrupt);
+        }
+        let slot = self.page_mut(page_no).ok_or(Error::Corrupt)?;
+        if slot.len() != ps {
+            slot.resize(ps, 0);
+        }
+        slot.copy_from_slice(data);
+        Ok(())
+    }
+}
+
 impl<F: DiskFile> BTreePageStore for PagerPageStore<'_, F> {
     fn page_count(&self) -> u32 {
         PagerPageStore::page_count(self)
@@ -122,6 +147,13 @@ impl<F: DiskFile> BTreePageStore for PagerPageStore<'_, F> {
     fn read_btree_page(&mut self, page_no: u32) -> Result<Vec<u8>, Error> {
         let pid = page_id(page_no)?;
         self.read_full_page(pid)
+    }
+}
+
+impl<F: DiskFile> BTreePageStoreMut for PagerPageStore<'_, F> {
+    fn write_btree_page(&mut self, page_no: u32, data: &[u8]) -> Result<(), Error> {
+        let pid = page_id(page_no)?;
+        self.write_full_page(pid, data)
     }
 }
 

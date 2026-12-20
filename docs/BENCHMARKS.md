@@ -81,6 +81,17 @@ Captured on the Phase 2.4 B-tree cursor branch with `cargo bench -p vsqlite-benc
 | `btree_table_range_scan_64/slice_store` | `7,035.5 ns` (`7.0355 µs`) | — | `scan_table` returning 64 consecutive rows (`400..=463`, ~110 ns/row) |
 | `btree_index_range_scan_64/slice_store` | `9,889.4 ns` (`9.8894 µs`) | — | `scan_index_binary` returning 64 consecutive index entries (~155 ns/entry) |
 
+### Phase 2.5 B-Tree Bulk Insert Operations (`btree_benches`)
+
+Captured on `feat/issue-17-btree-insert` with `cargo bench -p vsqlite-bench --bench btree_benches -- bulk_insert --warm-up-time 1 --measurement-time 2` inserting 500 entries into an empty 4 KiB `VecPageStore` (including leaf/interior/root splits):
+
+| Benchmark | Median Time (ms/500 ops) | Per-Entry | Notes |
+| :--- | ---: | ---: | :--- |
+| `btree_table_bulk_insert_seq_500` | `2.5515 ms` | `~5.10 µs/row` | `insert_table`, sequential rowids `1..=500` (`[2.5398, 2.5636] ms`) |
+| `btree_table_bulk_insert_rand_500` | `2.8301 ms` | `~5.66 µs/row` | `insert_table`, deterministic shuffled rowids `1..=500` (`[2.8057, 2.8567] ms`) |
+| `btree_index_bulk_insert_seq_500` | `3.0645 ms` | `~6.13 µs/entry` | `insert_index_binary`, sequential text+rowid keys (`[3.0559, 3.0730] ms`) |
+| `btree_index_bulk_insert_rand_500` | `3.9790 ms` | `~7.96 µs/entry` | `insert_index_binary`, deterministic shuffled keys (`[3.7806, 4.2217] ms`) |
+
 ## Guardrail Notes
 
 - `wal_checksum_4kib` achieves nearly identical throughput in both LE and BE modes (`~3.3 GiB/s`), confirming LLVM compiles the straight-line `u32::from_{le,be}_bytes` loop cleanly with minimal bounds-check overhead.

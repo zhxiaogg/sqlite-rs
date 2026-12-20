@@ -1,9 +1,10 @@
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use vsqlite_core::{
     alloc_cell, encode_interior_index_cell, encode_interior_table_cell, encode_leaf_index_cell,
-    encode_leaf_table_cell, encode_page, encode_record, lookup_index_binary, lookup_table,
-    scan_index_binary, scan_table, validate_tree_binary, KeyBound, PageConfig,
-    PageKind, PageNo, PageSliceStore, Pager, PagerPageStore, RecordValue, SlottedPage,
+    encode_leaf_table_cell, encode_page, encode_record, insert_index_binary, insert_table,
+    lookup_index_binary, lookup_table, scan_index_binary, scan_table, validate_tree_binary,
+    FreelistState, KeyBound, PageConfig, PageKind, PageNo, PageSliceStore, Pager, PagerPageStore,
+    RecordValue, SlottedPage, VecPageStore,
 };
 use vsqlite_vfs::SimDisk;
 
@@ -295,11 +296,119 @@ fn bench_index_range_scan_64(c: &mut Criterion) {
     group.finish();
 }
 
+const BULK_INSERT_COUNT: usize = 500;
+
+fn empty_store_for_insert(kind: PageKind) -> (VecPageStore, FreelistState, PageNo) {
+    let cfg_p1 = PageConfig::new(PAGE_SIZE_U32, 0, true).expect("page 1 config");
+    let cfg = PageConfig::new(PAGE_SIZE_U32, 0, false).expect("page config");
+    let p1 = SlottedPage::new_empty(cfg_p1, PageKind::LeafTable, None).expect("empty page 1");
+    let root = SlottedPage::new_empty(cfg, kind, None).expect("empty root");
+    let pages = vec![
+        encode_page(&p1).expect("encode page 1"),
+        encode_page(&root).expect("encode root"),
+    ];
+    let store = VecPageStore::from_pages(pages, PAGE_SIZE).expect("VecPageStore");
+    let freelist = FreelistState::new(0, 0, 2);
+    let root_no = PageNo::new(2).expect("non-zero root");
+    (store, freelist, root_no)
+}
+
+fn shuffled_rowids(count: usize) -> Vec<i64> {
+    let mut ids: Vec<i64> = (1..=count as i64).collect();
+    let mut state = 0x5EED_CAFE_BABE_1234u64;
+    for i in (1..ids.len()).rev() {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let j = (state as usize) % (i + 1);
+        ids.swap(i, j);
+    }
+    ids
+}
+
+fn bench_table_bulk_insert_seq_500(c: &mut Criterion) {
+    let payloads: Vec<(i64, Vec<u8>)> = (1..=BULK_INSERT_COUNT as i64)
+        .map(|id| (id, table_row_payload(id)))
+        .collect();
+
+    c.bench_function("btree_table_bulk_insert_seq_500", |b| {
+        b.iter(|| {
+            let (mut store, mut fl, root) = empty_store_for_insert(PageKind::LeafTable);
+            for (rowid, payload) in &payloads {
+                let out = insert_table(&mut store, &mut fl, root, *rowid, payload)
+                    .expect("insert_table seq");
+                black_box(out);
+            }
+            black_box(fl.page_count);
+        });
+    });
+}
+
+fn bench_table_bulk_insert_rand_500(c: &mut Criterion) {
+    let payloads: Vec<(i64, Vec<u8>)> = shuffled_rowids(BULK_INSERT_COUNT)
+        .into_iter()
+        .map(|id| (id, table_row_payload(id)))
+        .collect();
+
+    c.bench_function("btree_table_bulk_insert_rand_500", |b| {
+        b.iter(|| {
+            let (mut store, mut fl, root) = empty_store_for_insert(PageKind::LeafTable);
+            for (rowid, payload) in &payloads {
+                let out = insert_table(&mut store, &mut fl, root, *rowid, payload)
+                    .expect("insert_table rand");
+                black_box(out);
+            }
+            black_box(fl.page_count);
+        });
+    });
+}
+
+fn bench_index_bulk_insert_seq_500(c: &mut Criterion) {
+    let payloads: Vec<Vec<u8>> = (1..=BULK_INSERT_COUNT as i64)
+        .map(index_key_payload)
+        .collect();
+
+    c.bench_function("btree_index_bulk_insert_seq_500", |b| {
+        b.iter(|| {
+            let (mut store, mut fl, root) = empty_store_for_insert(PageKind::LeafIndex);
+            for payload in &payloads {
+                let out = insert_index_binary(&mut store, &mut fl, root, payload)
+                    .expect("insert_index_binary seq");
+                black_box(out);
+            }
+            black_box(fl.page_count);
+        });
+    });
+}
+
+fn bench_index_bulk_insert_rand_500(c: &mut Criterion) {
+    let payloads: Vec<Vec<u8>> = shuffled_rowids(BULK_INSERT_COUNT)
+        .into_iter()
+        .map(index_key_payload)
+        .collect();
+
+    c.bench_function("btree_index_bulk_insert_rand_500", |b| {
+        b.iter(|| {
+            let (mut store, mut fl, root) = empty_store_for_insert(PageKind::LeafIndex);
+            for payload in &payloads {
+                let out = insert_index_binary(&mut store, &mut fl, root, payload)
+                    .expect("insert_index_binary rand");
+                black_box(out);
+            }
+            black_box(fl.page_count);
+        });
+    });
+}
+
 criterion_group!(
     btree_benches,
     bench_table_point_lookup,
     bench_index_point_lookup,
     bench_table_range_scan_64,
     bench_index_range_scan_64,
+    bench_table_bulk_insert_seq_500,
+    bench_table_bulk_insert_rand_500,
+    bench_index_bulk_insert_seq_500,
+    bench_index_bulk_insert_rand_500,
 );
 criterion_main!(btree_benches);
