@@ -115,6 +115,37 @@ impl PageCache {
         }
     }
 
+    /// Touches LRU clock for `id` and returns a zero-copy borrowed slice to the cached page
+    /// without altering `pin_count`.
+    pub(crate) fn bytes_ref_lru(&mut self, id: PageSlotId) -> Result<&[u8], PagerError> {
+        let clock = self.clock.wrapping_add(1);
+        let slot = self.slots.get_mut(id.0).ok_or(PagerError::PageNotCached)?;
+        if slot.generation != id.1 || slot.page_no.is_none() {
+            return Err(PagerError::PageNotCached);
+        }
+        slot.age = clock;
+        self.clock = clock;
+        Ok(&slot.bytes)
+    }
+
+    /// Marks `id` dirty, touches LRU clock, and returns a mutable slice to the cached page
+    /// for in-place mutation without altering `pin_count`.
+    pub(crate) fn bytes_mut_dirty(
+        &mut self,
+        id: PageSlotId,
+        page_no: PageNo,
+    ) -> Result<&mut [u8], PagerError> {
+        let clock = self.clock.wrapping_add(1);
+        let slot = self.slots.get_mut(id.0).ok_or(PagerError::PageNotCached)?;
+        if slot.generation != id.1 || slot.page_no != Some(page_no) {
+            return Err(PagerError::PageNotCached);
+        }
+        slot.dirty = true;
+        slot.age = clock;
+        self.clock = clock;
+        Ok(&mut slot.bytes)
+    }
+
     pub(crate) fn pin(&mut self, id: PageSlotId) -> Result<(), PagerError> {
         let clock = self.clock.wrapping_add(1);
         let slot = self.slot_mut(id).ok_or(PagerError::PageNotCached)?;

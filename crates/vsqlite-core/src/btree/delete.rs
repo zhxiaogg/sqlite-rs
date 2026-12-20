@@ -17,12 +17,13 @@ use crate::btree::cell::{
     is_valid_cell_bytes, parse_cell, PageKind, ParsedCell,
 };
 use crate::btree::freelist::{alloc_page, free_page, FreelistState};
-use crate::btree::key::{compare_record, compare_rowid, BinaryCollation, Collation};
+use crate::btree::key::{compare_record, BinaryCollation, Collation};
 use crate::btree::page::{
-    alloc_cell, defrag, encode_page, AllocError, CellSlot, PageConfig, SlottedPage,
+    alloc_cell, defrag, encode_page, try_delete_cell_in_place, AllocError, CellSlot, PageConfig,
+    SlottedPage,
 };
 use crate::btree::tree::{
-    load_slotted_page, materialize_cell_payload, store_usable_size, BTreePageStore,
+    load_slotted_page, materialize_cell_payload, store_usable_size, with_raw_page, BTreePageStore,
     BTreePageStoreMut,
 };
 use crate::pager::{PageNo, Pager};
@@ -62,6 +63,157 @@ struct DescentFrame {
     page_no: PageNo,
     page: SlottedPage,
     child_idx: usize,
+}
+
+#[derive(Clone, Copy)]
+struct LightFrame {
+    page_no: u32,
+    child_idx: usize,
+    cell_count: usize,
+}
+
+/// Stack-backed descent path avoiding heap allocations for trees of depth <= 16.
+struct LightDescentPath {
+    inline: [LightFrame; 16],
+    len: usize,
+    overflow: Vec<LightFrame>,
+}
+
+impl LightDescentPath {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            inline: [LightFrame {
+                page_no: 0,
+                child_idx: 0,
+                cell_count: 0,
+            }; 16],
+            len: 0,
+            overflow: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[inline]
+    fn last(&self) -> Option<LightFrame> {
+        if self.len == 0 {
+            None
+        } else if self.len <= 16 {
+            Some(self.inline[self.len - 1])
+        } else {
+            self.overflow.last().copied()
+        }
+    }
+
+    #[inline]
+    fn contains_page(&self, page_no: u32) -> bool {
+        let inline_n = self.len.min(16);
+        let mut i = 0usize;
+        while i < inline_n {
+            if self.inline[i].page_no == page_no {
+                return true;
+            }
+            i += 1;
+        }
+        let mut j = 0usize;
+        while j < self.overflow.len() {
+            if self.overflow[j].page_no == page_no {
+                return true;
+            }
+            j += 1;
+        }
+        false
+    }
+
+    #[inline]
+    fn push(&mut self, frame: LightFrame) {
+        if self.len < 16 {
+            self.inline[self.len] = frame;
+        } else {
+            self.overflow.push(frame);
+        }
+        self.len += 1;
+    }
+
+    fn materialize<S: BTreePageStoreMut>(&self, store: &mut S) -> Result<Vec<DescentFrame>, Error> {
+        let mut out = Vec::with_capacity(self.len);
+        let inline_n = self.len.min(16);
+        let mut i = 0usize;
+        while i < inline_n {
+            let f = self.inline[i];
+            let page = load_slotted_page(store, f.page_no)?;
+            out.push(DescentFrame {
+                page_no: page_id(f.page_no)?,
+                page,
+                child_idx: f.child_idx,
+            });
+            i += 1;
+        }
+        let mut j = 0usize;
+        while j < self.overflow.len() {
+            let f = self.overflow[j];
+            let page = load_slotted_page(store, f.page_no)?;
+            out.push(DescentFrame {
+                page_no: page_id(f.page_no)?,
+                page,
+                child_idx: f.child_idx,
+            });
+            j += 1;
+        }
+        Ok(out)
+    }
+
+    fn to_visited_set(&self, extra_page: u32) -> BTreeSet<u32> {
+        let mut set = BTreeSet::new();
+        let inline_n = self.len.min(16);
+        let mut i = 0usize;
+        while i < inline_n {
+            set.insert(self.inline[i].page_no);
+            i += 1;
+        }
+        let mut j = 0usize;
+        while j < self.overflow.len() {
+            set.insert(self.overflow[j].page_no);
+            j += 1;
+        }
+        set.insert(extra_page);
+        set
+    }
+}
+
+/// Collects overflow page numbers of a single cell on `page_no` without decoding other cells.
+fn collect_cell_overflow_pages<S: BTreePageStore>(
+    store: &mut S,
+    page_no: u32,
+    pos: usize,
+) -> Result<Vec<PageNo>, Error> {
+    let ov_info = with_raw_page(store, page_no, |raw| {
+        let parsed = raw.parse_cell_at(pos)?;
+        let (total_payload_len, inline_payload, overflow_page) =
+            parsed.payload_info().ok_or(Error::Corrupt)?;
+        match overflow_page {
+            None => Ok(None),
+            Some(ov) => Ok(Some((total_payload_len, inline_payload.to_vec(), ov))),
+        }
+    })?;
+    match ov_info {
+        None => Ok(Vec::new()),
+        Some((total_payload_len, inline, ov)) => {
+            let synth = ParsedCell::LeafTable {
+                total_payload_len,
+                rowid: 0,
+                inline_payload: &inline,
+                overflow_page: Some(ov),
+                byte_len: 0,
+            };
+            let (_payload, ov_pages) = materialize_cell_payload(store, &synth)?;
+            Ok(ov_pages)
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -370,91 +522,124 @@ pub fn delete_table<S: BTreePageStoreMut>(
     let reserved_bytes = store.reserved_bytes();
     let child_cfg = PageConfig::new(page_size, reserved_bytes, false)?;
 
-    // 1. Descend from root to target leaf, tracking parent path and rejecting cycles.
-    let mut path: Vec<DescentFrame> = Vec::new();
-    let mut visited = BTreeSet::new();
+    // 1. Zero-copy descent from root to target leaf, tracking parent path and rejecting cycles.
+    let mut light_path = LightDescentPath::new();
     let mut cur = root.get();
     let mut fuel = page_count as usize;
 
-    let (leaf_no, leaf_page) = loop {
+    enum TableDelStep {
+        Descend {
+            child_idx: usize,
+            cell_count: usize,
+            next_child: u32,
+        },
+        Leaf {
+            pos: usize,
+            found: bool,
+        },
+    }
+
+    let (leaf_no, lo, found) = loop {
         if fuel == 0 {
             return Err(Error::Corrupt);
         }
         fuel -= 1;
 
-        if cur == 0 || cur > page_count || !visited.insert(cur) {
-            return Err(Error::Corrupt);
-        }
-        let page = load_slotted_page(store, cur)?;
-        if !page.kind.is_table() {
+        if cur == 0 || cur > page_count || light_path.contains_page(cur) {
             return Err(Error::Corrupt);
         }
         let cur_pid = page_id(cur)?;
 
-        if page.kind.is_interior() {
-            let mut lo = 0usize;
-            let mut hi = page.cells.len();
-            while lo < hi {
-                let mid = lo + (hi - lo) / 2;
-                let (_child, key) = parse_interior_table_cell(usable_size, &page.cells[mid].data)?;
-                if compare_rowid(rowid, key) != Ordering::Greater {
-                    hi = mid;
-                } else {
-                    lo = mid + 1;
-                }
+        let step = with_raw_page(store, cur, |raw| {
+            if !raw.kind().is_table() {
+                return Err(Error::Corrupt);
             }
-            let next_child = if lo < page.cells.len() {
-                parse_interior_table_cell(usable_size, &page.cells[lo].data)?.0
+            if raw.kind().is_interior() {
+                let cell_count = raw.cell_count();
+                let child_idx = raw.binary_search_interior_table(rowid)?;
+                let next_child = if child_idx < cell_count {
+                    raw.interior_table_cell(child_idx)?.0
+                } else {
+                    raw.right_most_child().ok_or(Error::Corrupt)?
+                };
+                Ok(TableDelStep::Descend {
+                    child_idx,
+                    cell_count,
+                    next_child,
+                })
             } else {
-                page.right_most_child.ok_or(Error::Corrupt)?
-            };
-            path.push(DescentFrame {
-                page_no: cur_pid,
-                page,
-                child_idx: lo,
-            });
-            cur = next_child;
-        } else {
-            break (cur_pid, page);
+                let (pos, found) = raw.binary_search_leaf_table(rowid)?;
+                Ok(TableDelStep::Leaf { pos, found })
+            }
+        })?;
+
+        match step {
+            TableDelStep::Descend {
+                child_idx,
+                cell_count,
+                next_child,
+            } => {
+                light_path.push(LightFrame {
+                    page_no: cur,
+                    child_idx,
+                    cell_count,
+                });
+                cur = next_child;
+            }
+            TableDelStep::Leaf { pos, found } => break (cur_pid, pos, found),
         }
     };
-
-    // 2. Binary search target leaf for `rowid`.
-    let mut lo = 0usize;
-    let mut hi = leaf_page.cells.len();
-    let mut found = false;
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        let key = parse_leaf_table_rowid(usable_size, &leaf_page.cells[mid].data)?;
-        match compare_rowid(rowid, key) {
-            Ordering::Equal => {
-                lo = mid;
-                found = true;
-                break;
-            }
-            Ordering::Less => hi = mid,
-            Ordering::Greater => lo = mid + 1,
-        }
-    }
 
     if !found {
         return Ok(DeleteOutcome::not_found());
     }
 
-    // 3. Collect overflow pages of the deleted cell before mutating the tree.
-    let parsed_del = parse_cell(PageKind::LeafTable, usable_size, &leaf_page.cells[lo].data)?;
-    let (_deleted_payload, old_ov_pages) = materialize_cell_payload(store, &parsed_del)?;
+    // 2. Collect overflow pages of the deleted cell (zero allocs when inline).
+    let old_ov_pages = collect_cell_overflow_pages(store, leaf_no.get(), lo)?;
 
-    // 4. Remove cell locally from leaf.
+    // 3. Fast path: delete cell in-place directly on the page buffer.
+    let leaf_cfg = PageConfig::new(page_size, reserved_bytes, leaf_no.get() == 1)?;
+    let deleted_in_place = if let Some(leaf_bytes) = store.write_btree_page_mut(leaf_no.get())? {
+        if let Some(info) = try_delete_cell_in_place(leaf_bytes, leaf_cfg, lo)? {
+            let parent_has_cells = light_path.last().map(|f| f.cell_count > 0).unwrap_or(false);
+            if light_path.is_empty()
+                || (parent_has_cells
+                    && info.remaining_cells > 0
+                    && info.used_bytes >= info.cell_capacity / 4)
+            {
+                let pages_freed = free_pages(store, freelist, &old_ov_pages)?;
+                return Ok(DeleteOutcome {
+                    deleted: true,
+                    root_shrunk: false,
+                    merges: 0,
+                    redistributions: 0,
+                    pages_freed,
+                });
+            }
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    // 4. Slow path: underfull leaf, parent with 0 cells, or fallback store -> rebalance.
     let mut cur_no = leaf_no;
-    let mut cur_page = remove_cell_and_defrag(&leaf_page, lo)?;
+    let mut cur_page = if deleted_in_place {
+        defrag(&load_slotted_page(store, leaf_no.get())?)
+    } else {
+        let leaf_page = load_slotted_page(store, leaf_no.get())?;
+        remove_cell_and_defrag(&leaf_page, lo)?
+    };
+    let mut path = light_path.materialize(store)?;
 
     let mut merges = 0usize;
     let mut redistributions = 0usize;
     let mut pages_freed = 0usize;
     let mut root_shrunk = false;
 
-    // 5. Fast path: root is a leaf.
+    // 5. Fast path: root is a leaf (only reached if store didn't support write_btree_page_mut).
     if path.is_empty() {
         write_slotted_page(store, cur_no, &cur_page)?;
         pages_freed += free_pages(store, freelist, &old_ov_pages)?;
@@ -758,25 +943,19 @@ pub fn delete_table<S: BTreePageStoreMut>(
 // Index B-Tree cell helpers & deletion (`0x02` / `0x0A`)
 // ---------------------------------------------------------------------------
 
-struct IndexCellKey {
-    key: Vec<RecordValue>,
-    ov_pages: Vec<PageNo>,
-}
-
 fn read_index_cell_key<S: BTreePageStore>(
     store: &mut S,
     kind: PageKind,
     usable_size: usize,
     raw_cell: &[u8],
-) -> Result<IndexCellKey, Error> {
+) -> Result<Vec<RecordValue>, Error> {
     let parsed = parse_cell(kind, usable_size, raw_cell)?;
     match parsed {
         ParsedCell::InteriorIndex { .. } | ParsedCell::LeafIndex { .. } => {}
         _ => return Err(Error::Corrupt),
     }
-    let (payload, ov_pages) = materialize_cell_payload(store, &parsed)?;
-    let key = decode_record(&payload)?;
-    Ok(IndexCellKey { key, ov_pages })
+    let (payload, _ov_pages) = materialize_cell_payload(store, &parsed)?;
+    decode_record(&payload)
 }
 
 fn interior_index_left_child(usable_size: usize, raw_cell: &[u8]) -> Result<u32, Error> {
@@ -1355,73 +1534,171 @@ pub fn delete_index<S: BTreePageStoreMut, C: Collation>(
     let reserved_bytes = store.reserved_bytes();
     let child_cfg = PageConfig::new(page_size, reserved_bytes, false)?;
 
-    // 1. Descend from root, checking both interior and leaf pages for `target_key`.
-    let mut path: Vec<DescentFrame> = Vec::new();
-    let mut visited = BTreeSet::new();
+    // 1. Zero-copy descent from root, checking both interior and leaf pages for `target_key`.
+    let mut light_path = LightDescentPath::new();
     let mut cur = root.get();
     let mut fuel = page_count as usize;
 
-    let (target_no, target_page, pos, found) = loop {
+    enum IndexDelStep {
+        Descend {
+            child_idx: usize,
+            cell_count: usize,
+            next_child: u32,
+        },
+        Found {
+            kind: PageKind,
+            pos: usize,
+        },
+        NotFound,
+        NeedOverflowSearch,
+    }
+
+    let (target_no, target_kind, pos) = loop {
         if fuel == 0 {
             return Err(Error::Corrupt);
         }
         fuel -= 1;
 
-        if cur == 0 || cur > page_count || !visited.insert(cur) {
-            return Err(Error::Corrupt);
-        }
-        let page = load_slotted_page(store, cur)?;
-        if !page.kind.is_index() {
+        if cur == 0 || cur > page_count || light_path.contains_page(cur) {
             return Err(Error::Corrupt);
         }
         let cur_pid = page_id(cur)?;
 
-        let mut lo = 0usize;
-        let mut hi = page.cells.len();
-        let mut eq_idx: Option<usize> = None;
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            let cell_key =
-                read_index_cell_key(store, page.kind, usable_size, &page.cells[mid].data)?;
-            match compare_record(target_key, &cell_key.key, collation) {
-                Ordering::Equal => {
-                    eq_idx = Some(mid);
-                    break;
-                }
-                Ordering::Less => hi = mid,
-                Ordering::Greater => lo = mid + 1,
+        let step = with_raw_page(store, cur, |raw| {
+            if !raw.kind().is_index() {
+                return Err(Error::Corrupt);
             }
-        }
+            let kind = raw.kind();
+            let cell_count = raw.cell_count();
+            let mut lo = 0usize;
+            let mut hi = cell_count;
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                let parsed = raw.parse_cell_at(mid)?;
+                let (_total, inline, ov) = parsed.payload_info().ok_or(Error::Corrupt)?;
+                if ov.is_some() {
+                    return Ok(IndexDelStep::NeedOverflowSearch);
+                }
+                let cell_rec = decode_record(inline)?;
+                match compare_record(target_key, &cell_rec, collation) {
+                    Ordering::Equal => {
+                        return Ok(IndexDelStep::Found { kind, pos: mid });
+                    }
+                    Ordering::Less => hi = mid,
+                    Ordering::Greater => lo = mid + 1,
+                }
+            }
+            if kind.is_interior() {
+                let next_child = if lo < cell_count {
+                    raw.interior_index_left_child(lo)?
+                } else {
+                    raw.right_most_child().ok_or(Error::Corrupt)?
+                };
+                Ok(IndexDelStep::Descend {
+                    child_idx: lo,
+                    cell_count,
+                    next_child,
+                })
+            } else {
+                Ok(IndexDelStep::NotFound)
+            }
+        })?;
 
-        if let Some(idx) = eq_idx {
-            break (cur_pid, page, idx, true);
-        }
-
-        if page.kind.is_interior() {
-            let next_child = index_parent_child_at(&page, usable_size, lo)?;
-            path.push(DescentFrame {
-                page_no: cur_pid,
-                page,
-                child_idx: lo,
-            });
-            cur = next_child;
-        } else {
-            break (cur_pid, page, lo, false);
+        match step {
+            IndexDelStep::Descend {
+                child_idx,
+                cell_count,
+                next_child,
+            } => {
+                light_path.push(LightFrame {
+                    page_no: cur,
+                    child_idx,
+                    cell_count,
+                });
+                cur = next_child;
+            }
+            IndexDelStep::Found { kind, pos } => break (cur_pid, kind, pos),
+            IndexDelStep::NotFound => return Ok(DeleteOutcome::not_found()),
+            IndexDelStep::NeedOverflowSearch => {
+                let page = load_slotted_page(store, cur)?;
+                let mut lo = 0usize;
+                let mut hi = page.cells.len();
+                let mut eq_idx: Option<usize> = None;
+                while lo < hi {
+                    let mid = lo + (hi - lo) / 2;
+                    let cell_key = read_index_cell_key(
+                        store,
+                        page.kind,
+                        usable_size,
+                        &page.cells[mid].data,
+                    )?;
+                    match compare_record(target_key, &cell_key, collation) {
+                        Ordering::Equal => {
+                            eq_idx = Some(mid);
+                            break;
+                        }
+                        Ordering::Less => hi = mid,
+                        Ordering::Greater => lo = mid + 1,
+                    }
+                }
+                if let Some(idx) = eq_idx {
+                    break (cur_pid, page.kind, idx);
+                }
+                if page.kind.is_interior() {
+                    let next_child = index_parent_child_at(&page, usable_size, lo)?;
+                    light_path.push(LightFrame {
+                        page_no: cur,
+                        child_idx: lo,
+                        cell_count: page.cells.len(),
+                    });
+                    cur = next_child;
+                } else {
+                    return Ok(DeleteOutcome::not_found());
+                }
+            }
         }
     };
 
-    if !found {
-        return Ok(DeleteOutcome::not_found());
-    }
-
     // 2. Collect overflow pages of the deleted entry before mutating anything.
-    let old_ov_pages =
-        read_index_cell_key(store, target_page.kind, usable_size, &target_page.cells[pos].data)?
-            .ov_pages;
+    let old_ov_pages = collect_cell_overflow_pages(store, target_no.get(), pos)?;
 
-    if target_page.kind == PageKind::LeafIndex {
-        // --- Leaf deletion ---
-        let updated_leaf = remove_cell_and_defrag(&target_page, pos)?;
+    if target_kind == PageKind::LeafIndex {
+        // --- Leaf deletion fast path ---
+        let leaf_cfg = PageConfig::new(page_size, reserved_bytes, target_no.get() == 1)?;
+        let deleted_in_place =
+            if let Some(leaf_bytes) = store.write_btree_page_mut(target_no.get())? {
+                if let Some(info) = try_delete_cell_in_place(leaf_bytes, leaf_cfg, pos)? {
+                    let parent_has_cells =
+                        light_path.last().map(|f| f.cell_count > 0).unwrap_or(false);
+                    if light_path.is_empty()
+                        || (parent_has_cells
+                            && info.remaining_cells > 0
+                            && info.used_bytes >= info.cell_capacity / 4)
+                    {
+                        let pages_freed = free_pages(store, freelist, &old_ov_pages)?;
+                        return Ok(DeleteOutcome {
+                            deleted: true,
+                            root_shrunk: false,
+                            merges: 0,
+                            redistributions: 0,
+                            pages_freed,
+                        });
+                    }
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+
+        let updated_leaf = if deleted_in_place {
+            defrag(&load_slotted_page(store, target_no.get())?)
+        } else {
+            let target_page = load_slotted_page(store, target_no.get())?;
+            remove_cell_and_defrag(&target_page, pos)?
+        };
+        let path = light_path.materialize(store)?;
         let (root_shrunk, merges, redistributions, mut pages_freed) = rebalance_index_upward(
             store,
             freelist,
@@ -1443,6 +1720,11 @@ pub fn delete_index<S: BTreePageStoreMut, C: Collation>(
             pages_freed,
         });
     }
+
+    // --- Interior Index deletion: materialize path and swap with in-order predecessor ---
+    let mut visited = light_path.to_visited_set(target_no.get());
+    let mut path = light_path.materialize(store)?;
+    let target_page = load_slotted_page(store, target_no.get())?;
 
     // --- Interior Index deletion: swap with in-order predecessor (rightmost leaf of left child) ---
     let left_child_u32 = interior_index_left_child(usable_size, &target_page.cells[pos].data)?;

@@ -125,6 +125,50 @@ Matched 4 KiB page-size micro-qualification on Apple M4 Pro (`Darwin 25.6.0`, `a
 - `vsqlite-core`'s current Aeneas-friendly Phase 2 B-tree implementation decodes every visited 4 KiB page into a freshly heap-allocated `SlottedPage` (`Vec<u8>` + `Vec<CellSlot>` + `Vec<Freeblock>`) and re-encodes the full 4 KiB page on every mutation, plus allocates per-call `BTreeSet` / `Vec<DescentFrame>` / `Vec<u8>` buffers.
 - Closing the gap toward the **≤ 1.5× guardrail / ≤ 1.2× stretch goal** requires: (1) zero-copy borrowed page views for read/descent paths (`lookup_table`, `scan_table`, interior navigation), (2) in-place slotted-page cell insertion/deletion on cached pager frames without full-page decode/re-encode, and (3) stack/reusable descent-path scratch buffers instead of per-call `BTreeSet`/`Vec` allocations.
 
+### Phase 2.7 — Zero-Copy Slotted-Page & In-Place B-Tree Optimization (`#DBResearch/35`)
+
+Captured in `/Users/xiaoguang/work/repo/personal/sqlite-rs-issue-35` (base `55af0df` with `#DBResearch/35` working-tree changes) using:
+
+```bash
+CARGO_TARGET_DIR=/Users/xiaoguang/work/repo/personal/sqlite-rs/target cargo bench -j 4 -p vsqlite-bench --bench btree_benches -- --quick
+```
+
+#### Before (`643913e` Phase 2.6) vs. After (`#DBResearch/35`) — All 13 `btree_benches`
+
+Where Phase 2.6 (`643913e`) recorded updated medians in the qualification table above, those values are used as **Before**; for the four index read/insert benchmarks not repeated in the Phase 2.6 table, the **Before** column uses the most recent prior recorded baseline (Phase 2.4 / Phase 2.5).
+
+| Benchmark | Before Median | After Median (`#DBResearch/35`) | Speedup (`Before / After`) | Before Baseline Source |
+| :--- | ---: | ---: | ---: | :--- |
+| `btree_table_point_lookup/slice_store` | `2.3335 µs` | `56.773 ns` (`0.056773 µs`) | `41.10×` | Phase 2.6 (`643913e`) |
+| `btree_table_point_lookup/pager_warm` | `2.2898 µs` | `58.553 ns` (`0.058553 µs`) | `39.11×` | Phase 2.6 (`643913e`) |
+| `btree_index_point_lookup/slice_store` | `2.9101 µs` | `552.40 ns` (`0.55240 µs`) | `5.27×` | Phase 2.4 baseline |
+| `btree_table_range_scan_64/slice_store` | `6.1671 µs` | `1.5672 µs` | `3.94×` | Phase 2.6 (`643913e`) |
+| `btree_index_range_scan_64/slice_store` | `9.8894 µs` | `5.7546 µs` | `1.72×` | Phase 2.4 baseline |
+| `btree_table_bulk_insert_seq_500` | `2.3627 ms` | `0.12023 ms` (`120.23 µs`) | `19.65×` | Phase 2.6 (`643913e`) |
+| `btree_table_bulk_insert_rand_500` | `2.5225 ms` | `0.10362 ms` (`103.62 µs`) | `24.34×` | Phase 2.6 (`643913e`) |
+| `btree_index_bulk_insert_seq_500` | `3.0645 ms` | `0.27469 ms` (`274.69 µs`) | `11.16×` | Phase 2.5 baseline |
+| `btree_index_bulk_insert_rand_500` | `3.9790 ms` | `0.30845 ms` (`308.45 µs`) | `12.90×` | Phase 2.5 baseline |
+| `btree_table_bulk_delete_seq_500` | `1.8978 ms` | `0.11893 ms` (`118.93 µs`) | `15.96×` | Phase 2.6 (`643913e`) |
+| `btree_table_mixed_insert_delete_500` | `2.6967 ms` | `0.15799 ms` (`157.99 µs`) | `17.07×` | Phase 2.6 (`643913e`) |
+| `btree_index_bulk_delete_seq_500` | `2.3991 ms` | `0.31761 ms` (`317.61 µs`) | `7.55×` | Phase 2.6 (`643913e`) |
+| `btree_index_mixed_insert_delete_500` | `3.4584 ms` | `0.52029 ms` (`520.29 µs`) | `6.65×` | Phase 2.6 (`643913e`) |
+
+#### Head-to-Head vs. Host C `sqlite3 3.51.0` (Updated)
+
+Compared against the existing host C `sqlite3 3.51.0` prepared-statement medians above (4 KiB in-memory DB, same schema and payloads):
+
+| Workload (4 KiB pages) | `vsqlite` Median (`#DBResearch/35`) | C `sqlite3 3.51.0` Median | Ratio (`vsqlite / C`) | Guardrail Status (`≤ 1.5×` / `≤ 1.2×` goal) |
+| :--- | ---: | ---: | ---: | :--- |
+| Point lookup `slice_store` | `0.056773 µs` (`56.773 ns`) | `0.253 µs` | `0.22×` | **PASS** — meets `≤ 1.2×` stretch goal (`4.46×` faster than C) |
+| Point lookup `pager_warm` | `0.058553 µs` (`58.553 ns`) | `0.253 µs` | `0.23×` | **PASS** — meets `≤ 1.2×` stretch goal (`4.32×` faster than C) |
+| Range scan 64 rows | `1.5672 µs` | `1.830 µs` | `0.86×` | **PASS** — meets `≤ 1.2×` stretch goal (`1.17×` faster than C) |
+| Bulk insert seq 500 | `0.12023 ms` (`120.23 µs`) | `0.0898 ms` | `1.34×` | **PASS** — meets `≤ 1.5×` guardrail |
+| Bulk insert rand 500 | `0.10362 ms` (`103.62 µs`) | `0.1313 ms` | `0.79×` | **PASS** — meets `≤ 1.2×` stretch goal (`1.27×` faster than C) |
+| Bulk delete seq 500 | `0.11893 ms` (`118.93 µs`) | `0.0921 ms` | `1.29×` | **PASS** — meets `≤ 1.5×` guardrail |
+| Mixed insert/delete/lookup 500 | `0.15799 ms` (`157.99 µs`) | `0.1280 ms` | `1.23×` | **PASS** — meets `≤ 1.5×` guardrail |
+
+All 7 matched 4 KiB workloads now satisfy the **≤ 1.5× guardrail** (and 4 of 7 satisfy the **≤ 1.2× stretch goal**, running faster than the C `sqlite3 3.51.0` prepared-statement harness). Note that `vsqlite` measures the raw B-tree storage layer without SQL/VDBE dispatch overhead, whereas the C harness uses prepared statements (`sqlite3_bind_*` + `sqlite3_step` + `sqlite3_reset`).
+
 ## Guardrail Notes
 
 - `wal_checksum_4kib` achieves nearly identical throughput in both LE and BE modes (`~3.3 GiB/s`), confirming LLVM compiles the straight-line `u32::from_{le,be}_bytes` loop cleanly with minimal bounds-check overhead.

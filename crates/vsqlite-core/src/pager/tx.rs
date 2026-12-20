@@ -210,6 +210,64 @@ impl<F: DiskFile> Pager<F> {
         self.cache.load(id, page_no, bytes)
     }
 
+    /// Returns a zero-copy borrowed slice to `page_no` in the page cache, loading it
+    /// (WAL-first) on a cache miss without leaving a dangling pin.
+    ///
+    /// Because `&mut self` is borrowed for the lifetime of the returned `&[u8]`, no
+    /// eviction or mutation can invalidate the slice while it is live.
+    pub fn read_page_ref(&mut self, page_no: PageNo) -> Result<&[u8], PagerError> {
+        if self.mode == TxMode::Idle {
+            return Err(PagerError::NoTransaction);
+        }
+        if let Some(id) = self.cache.find(page_no) {
+            return self.cache.bytes_ref_lru(id);
+        }
+
+        let victim = self.cache.victim()?;
+        let mut bytes = self.zeroed_page()?;
+        let loaded = if let Some(frame_no) = self.wal_index.lookup(page_no) {
+            if let Some(ref wal) = self.wal_file {
+                let offset = self.wal_index.frame_page_offset(frame_no)?;
+                wal.read_at(offset, &mut bytes)?;
+                self.cache.load(victim, page_no, bytes)?
+            } else {
+                let offset = self.page_offset(page_no)?;
+                self.file.read_at(offset, &mut bytes)?;
+                self.cache.load(victim, page_no, bytes)?
+            }
+        } else {
+            let offset = self.page_offset(page_no)?;
+            self.file.read_at(offset, &mut bytes)?;
+            self.cache.load(victim, page_no, bytes)?
+        };
+        self.cache.unpin(loaded)?;
+        self.cache.bytes(loaded)
+    }
+
+    /// Returns a zero-copy mutable slice to `page_no` in the page cache, marking the
+    /// slot dirty for in-place mutation without leaving a dangling pin.
+    ///
+    /// Requires an active write transaction ([`TxMode::Write`]). On a cache miss, loads
+    /// the current page contents (WAL-first) into the cache before marking dirty.
+    pub fn write_page_mut(&mut self, page_no: PageNo) -> Result<&mut [u8], PagerError> {
+        if self.mode != TxMode::Write {
+            return Err(if self.mode == TxMode::Read {
+                PagerError::ReadOnlyTransaction
+            } else {
+                PagerError::NoTransaction
+            });
+        }
+        let id = match self.cache.find(page_no) {
+            Some(id) => id,
+            None => {
+                let loaded = self.read_page(page_no)?;
+                self.cache.unpin(loaded)?;
+                loaded
+            }
+        };
+        self.cache.bytes_mut_dirty(id, page_no)
+    }
+
     /// Writes a complete page into a pinned dirty slot without reading or
     /// writing the underlying file.
     pub fn write_page(&mut self, page_no: PageNo, bytes: &[u8]) -> Result<PageSlotId, PagerError> {
