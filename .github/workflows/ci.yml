@@ -64,3 +64,88 @@ jobs:
           #print axioms VSqlite.Proofs.Header.encode_header_refines_spec
           #print axioms VSqlite.Proofs.Header.decode_header_refines_spec
           EOF
+
+  aeneas-freshness:
+    name: Aeneas Translation Freshness (Charon + Aeneas)
+    runs-on: ubuntu-latest
+    env:
+      AENEAS_COMMIT: ab0f2177190919e93e9ad19ede397c239ab229eb
+      AENEAS_RELEASE_TAG: nightly-2026.12.19-ab0f217
+      AENEAS_ARCHIVE_SHA256: 46d140932de26d90d118986660b98619af7a0c6dd26170fbc42ec0034d62d641
+      CHARON_VERSION: 0.1.343 (bea3fcc27f625ee05ffe2a1acd1d761e8d2f32b9)
+      CHARON_RUST_TOOLCHAIN: nightly-2026-11-25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install pinned Rust nightly for Charon
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-11-25
+          components: rustc-dev, llvm-tools, rust-src
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cache pinned Charon + Aeneas binaries
+        id: cache-aeneas
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.tool_cache }}/aeneas-${{ env.AENEAS_COMMIT }}-${{ env.AENEAS_ARCHIVE_SHA256 }}
+          key: aeneas-${{ runner.os }}-${{ runner.arch }}-${{ env.AENEAS_RELEASE_TAG }}-${{ env.AENEAS_COMMIT }}-${{ env.AENEAS_ARCHIVE_SHA256 }}-${{ env.CHARON_RUST_TOOLCHAIN }}
+
+      - name: Download and verify pinned Charon + Aeneas release (cache miss)
+        if: steps.cache-aeneas.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          AENEAS_DIR="$RUNNER_TOOL_CACHE/aeneas-$AENEAS_COMMIT-$AENEAS_ARCHIVE_SHA256"
+          TMP_TAR="$(mktemp --suffix=.tar.gz)"
+          trap 'rm -f "$TMP_TAR"' EXIT
+          curl -fsSL \
+            "https://github.com/AeneasVerif/aeneas/releases/download/${AENEAS_RELEASE_TAG}/aeneas-linux-x86_64.tar.gz" \
+            -o "$TMP_TAR"
+          echo "${AENEAS_ARCHIVE_SHA256}  ${TMP_TAR}" | sha256sum -c -
+          rm -rf "$AENEAS_DIR"
+          mkdir -p "$AENEAS_DIR"
+          tar -xzf "$TMP_TAR" -C "$AENEAS_DIR"
+          if [ ! -x "$AENEAS_DIR/aeneas" ]; then
+            SUBDIR="$(find "$AENEAS_DIR" -maxdepth 2 -name aeneas -type f -printf '%h\n' | head -n 1)"
+            if [ -n "$SUBDIR" ] && [ "$SUBDIR" != "$AENEAS_DIR" ]; then
+              mv "$SUBDIR"/* "$AENEAS_DIR"/
+              rmdir "$SUBDIR"
+            fi
+          fi
+          chmod +x "$AENEAS_DIR/aeneas" "$AENEAS_DIR/charon" "$AENEAS_DIR/charon-driver"
+
+      - name: Add Charon + Aeneas to PATH and verify pinned versions
+        run: |
+          set -euo pipefail
+          AENEAS_DIR="$RUNNER_TOOL_CACHE/aeneas-$AENEAS_COMMIT-$AENEAS_ARCHIVE_SHA256"
+          echo "$AENEAS_DIR" >> "$GITHUB_PATH"
+          for bin in aeneas charon charon-driver; do
+            test -x "$AENEAS_DIR/$bin" || { echo "missing executable: $AENEAS_DIR/$bin" >&2; exit 1; }
+          done
+          AENEAS_VER="$("$AENEAS_DIR/aeneas" -version)"
+          echo "aeneas: $AENEAS_VER"
+          if [ "$AENEAS_VER" != "aeneas $AENEAS_RELEASE_TAG" ]; then
+            echo "FAIL: expected aeneas version 'aeneas $AENEAS_RELEASE_TAG', got '$AENEAS_VER'" >&2
+            exit 1
+          fi
+          CHARON_VER="$("$AENEAS_DIR/charon" version)"
+          echo "charon: $CHARON_VER"
+          if [ "$CHARON_VER" != "$CHARON_VERSION" ]; then
+            echo "FAIL: expected charon version '$CHARON_VERSION', got '$CHARON_VER'" >&2
+            exit 1
+          fi
+          CHARON_TC="$("$AENEAS_DIR/charon" toolchain-version)"
+          echo "charon toolchain: $CHARON_TC"
+          if [ "$CHARON_TC" != "$CHARON_RUST_TOOLCHAIN" ]; then
+            echo "FAIL: expected charon toolchain '$CHARON_RUST_TOOLCHAIN', got '$CHARON_TC'" >&2
+            exit 1
+          fi
+          ls -la "$AENEAS_DIR/charon" "$AENEAS_DIR/charon-driver" "$AENEAS_DIR/aeneas"
+
+      - name: Verify Aeneas-generated Lean 4 code is fresh
+        env:
+          REQUIRE_AENEAS_CHECK: "1"
+        run: ./ci/regen_aeneas.sh --check
