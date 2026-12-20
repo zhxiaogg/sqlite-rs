@@ -405,7 +405,7 @@ inductive vfs.IoError where
 | Injected : vfs.IoError
 
 /-- [vsqlite_core::Error]
-    Source: 'crates/vsqlite-core/src/lib.rs', lines 40:0-49:1
+    Source: 'crates/vsqlite-core/src/lib.rs', lines 44:0-53:1
     Visibility: public -/
 @[discriminant isize]
 inductive Error where
@@ -592,6 +592,421 @@ def header.encode_header
     ok (core.result.Result.Ok (), out57)
   else ok (core.result.Result.Err Error.InvalidHeader, out)
 
+/-- [vsqlite_core::record::RecordValue]
+    Source: 'crates/vsqlite-core/src/record.rs', lines 17:0-28:1
+    Visibility: public -/
+@[discriminant isize]
+inductive record.RecordValue where
+| Null : record.RecordValue
+| Integer : Std.I64 → record.RecordValue
+| Real : Std.U64 → record.RecordValue
+| Blob : alloc.vec.Vec Std.U8 → record.RecordValue
+| Text : alloc.vec.Vec Std.U8 → record.RecordValue
+
+/-- [vsqlite_core::record::serial_type_content_size]:
+    Source: 'crates/vsqlite-core/src/record.rs', lines 32:0-58:1
+    Visibility: public -/
+def record.serial_type_content_size
+  (st : Std.U64) : Result (core.result.Result Std.Usize Error) := do
+  if st = 0#u64
+  then ok (core.result.Result.Ok 0#usize)
+  else
+    if st = 8#u64
+    then ok (core.result.Result.Ok 0#usize)
+    else
+      if st = 9#u64
+      then ok (core.result.Result.Ok 0#usize)
+      else
+        if st = 1#u64
+        then ok (core.result.Result.Ok 1#usize)
+        else
+          if st = 2#u64
+          then ok (core.result.Result.Ok 2#usize)
+          else
+            if st = 3#u64
+            then ok (core.result.Result.Ok 3#usize)
+            else
+              if st = 4#u64
+              then ok (core.result.Result.Ok 4#usize)
+              else
+                if st = 5#u64
+                then ok (core.result.Result.Ok 6#usize)
+                else
+                  if st = 6#u64
+                  then ok (core.result.Result.Ok 8#usize)
+                  else
+                    if st = 7#u64
+                    then ok (core.result.Result.Ok 8#usize)
+                    else
+                      if st = 10#u64
+                      then ok (core.result.Result.Err Error.Corrupt)
+                      else
+                        if st = 11#u64
+                        then ok (core.result.Result.Err Error.Corrupt)
+                        else
+                          let i ← lift (st &&& 1#u64)
+                          let base ←
+                            if i = 0#u64
+                            then ok 12#u64
+                            else ok 13#u64
+                          let i1 ← st - base
+                          let n ← i1 / 2#u64
+                          let i2 ←
+                            lift (UScalar.cast .U64 core.num.Usize.MAX)
+                          if n > i2
+                          then ok (core.result.Result.Err Error.Corrupt)
+                          else
+                            let i3 ← lift (UScalar.cast .Usize n)
+                            ok (core.result.Result.Ok i3)
+
+/-- [vsqlite_core::record::integer_serial_type]:
+    Source: 'crates/vsqlite-core/src/record.rs', lines 62:0-80:1
+    Visibility: public -/
+def record.integer_serial_type (value : Std.I64) : Result Std.U64 := do
+  if value = 0#i64
+  then ok 8#u64
+  else
+    if value = 1#i64
+    then ok 9#u64
+    else
+      if value >= (-128)#i64
+      then
+        if value <= 127#i64
+        then ok 1#u64
+        else
+          if value >= (-32768)#i64
+          then
+            if value <= 32767#i64
+            then ok 2#u64
+            else
+              if value >= (-8388608)#i64
+              then
+                if value <= 8388607#i64
+                then ok 3#u64
+                else
+                  if value >= (-2147483648)#i64
+                  then
+                    if value <= 2147483647#i64
+                    then ok 4#u64
+                    else
+                      if value >= (-140737488355328)#i64
+                      then
+                        if value <= 140737488355327#i64
+                        then ok 5#u64
+                        else ok 6#u64
+                      else ok 6#u64
+                  else
+                    if value >= (-140737488355328)#i64
+                    then
+                      if value <= 140737488355327#i64
+                      then ok 5#u64
+                      else ok 6#u64
+                    else ok 6#u64
+              else
+                if value >= (-2147483648)#i64
+                then
+                  if value <= 2147483647#i64
+                  then ok 4#u64
+                  else
+                    if value >= (-140737488355328)#i64
+                    then
+                      if value <= 140737488355327#i64
+                      then ok 5#u64
+                      else ok 6#u64
+                    else ok 6#u64
+                else
+                  if value >= (-140737488355328)#i64
+                  then
+                    if value <= 140737488355327#i64
+                    then ok 5#u64
+                    else ok 6#u64
+                  else ok 6#u64
+          else
+            if value >= (-8388608)#i64
+            then
+              if value <= 8388607#i64
+              then ok 3#u64
+              else
+                if value >= (-2147483648)#i64
+                then
+                  if value <= 2147483647#i64
+                  then ok 4#u64
+                  else
+                    if value >= (-140737488355328)#i64
+                    then
+                      if value <= 140737488355327#i64
+                      then ok 5#u64
+                      else ok 6#u64
+                    else ok 6#u64
+                else
+                  if value >= (-140737488355328)#i64
+                  then
+                    if value <= 140737488355327#i64
+                    then ok 5#u64
+                    else ok 6#u64
+                  else ok 6#u64
+            else
+              if value >= (-2147483648)#i64
+              then
+                if value <= 2147483647#i64
+                then ok 4#u64
+                else
+                  if value >= (-140737488355328)#i64
+                  then
+                    if value <= 140737488355327#i64
+                    then ok 5#u64
+                    else ok 6#u64
+                  else ok 6#u64
+              else
+                if value >= (-140737488355328)#i64
+                then
+                  if value <= 140737488355327#i64
+                  then ok 5#u64
+                  else ok 6#u64
+                else ok 6#u64
+      else
+        if value >= (-32768)#i64
+        then
+          if value <= 32767#i64
+          then ok 2#u64
+          else
+            if value >= (-8388608)#i64
+            then
+              if value <= 8388607#i64
+              then ok 3#u64
+              else
+                if value >= (-2147483648)#i64
+                then
+                  if value <= 2147483647#i64
+                  then ok 4#u64
+                  else
+                    if value >= (-140737488355328)#i64
+                    then
+                      if value <= 140737488355327#i64
+                      then ok 5#u64
+                      else ok 6#u64
+                    else ok 6#u64
+                else
+                  if value >= (-140737488355328)#i64
+                  then
+                    if value <= 140737488355327#i64
+                    then ok 5#u64
+                    else ok 6#u64
+                  else ok 6#u64
+            else
+              if value >= (-2147483648)#i64
+              then
+                if value <= 2147483647#i64
+                then ok 4#u64
+                else
+                  if value >= (-140737488355328)#i64
+                  then
+                    if value <= 140737488355327#i64
+                    then ok 5#u64
+                    else ok 6#u64
+                  else ok 6#u64
+              else
+                if value >= (-140737488355328)#i64
+                then
+                  if value <= 140737488355327#i64
+                  then ok 5#u64
+                  else ok 6#u64
+                else ok 6#u64
+        else
+          if value >= (-8388608)#i64
+          then
+            if value <= 8388607#i64
+            then ok 3#u64
+            else
+              if value >= (-2147483648)#i64
+              then
+                if value <= 2147483647#i64
+                then ok 4#u64
+                else
+                  if value >= (-140737488355328)#i64
+                  then
+                    if value <= 140737488355327#i64
+                    then ok 5#u64
+                    else ok 6#u64
+                  else ok 6#u64
+              else
+                if value >= (-140737488355328)#i64
+                then
+                  if value <= 140737488355327#i64
+                  then ok 5#u64
+                  else ok 6#u64
+                else ok 6#u64
+          else
+            if value >= (-2147483648)#i64
+            then
+              if value <= 2147483647#i64
+              then ok 4#u64
+              else
+                if value >= (-140737488355328)#i64
+                then
+                  if value <= 140737488355327#i64
+                  then ok 5#u64
+                  else ok 6#u64
+                else ok 6#u64
+            else
+              if value >= (-140737488355328)#i64
+              then if value <= 140737488355327#i64
+                   then ok 5#u64
+                   else ok 6#u64
+              else ok 6#u64
+
+/-- [vsqlite_core::record::read_be_u64]:
+    Source: 'crates/vsqlite-core/src/record.rs', lines 82:0-86:1 -/
+def record.read_be_u64 (input : Slice Std.U8) : Result Std.U64 := do
+  let i ← Slice.index_usize input 0#usize
+  let i1 ← Slice.index_usize input 1#usize
+  let i2 ← Slice.index_usize input 2#usize
+  let i3 ← Slice.index_usize input 3#usize
+  let i4 ← Slice.index_usize input 4#usize
+  let i5 ← Slice.index_usize input 5#usize
+  let i6 ← Slice.index_usize input 6#usize
+  let i7 ← Slice.index_usize input 7#usize
+  ok (core.num.U64.from_be_bytes
+    (Array.make 8#usize [ i, i1, i2, i3, i4, i5, i6, i7 ]))
+
+/-- [vsqlite_core::record::read_be_signed]:
+    Source: 'crates/vsqlite-core/src/record.rs', lines 88:0-110:1 -/
+def record.read_be_signed
+  (input : Slice Std.U8) (st : Std.U64) : Result Std.I64 := do
+  match st with
+  | 1#uscalar =>
+    let i ← Slice.index_usize input 0#usize
+    let i1 ← lift (UScalar.hcast .I8 i)
+    ok (IScalar.cast .I64 i1)
+  | 2#uscalar =>
+    let i ← Slice.index_usize input 0#usize
+    let i1 ← Slice.index_usize input 1#usize
+    let i2 ← lift (core.num.I16.from_be_bytes (Array.make 2#usize [ i, i1 ]))
+    ok (IScalar.cast .I64 i2)
+  | 3#uscalar =>
+    let i ← Slice.index_usize input 0#usize
+    let i1 ← lift (UScalar.cast .U32 i)
+    let i2 ← i1 <<< 16#i32
+    let i3 ← Slice.index_usize input 1#usize
+    let i4 ← lift (UScalar.cast .U32 i3)
+    let i5 ← i4 <<< 8#i32
+    let i6 ← lift (i2 ||| i5)
+    let i7 ← Slice.index_usize input 2#usize
+    let i8 ← lift (UScalar.cast .U32 i7)
+    let bits ← lift (i6 ||| i8)
+    let i9 ← bits <<< 8#i32
+    let i10 ← lift (UScalar.hcast .I32 i9)
+    let i11 ← i10 >>> 8#i32
+    ok (IScalar.cast .I64 i11)
+  | 4#uscalar =>
+    let i ← Slice.index_usize input 0#usize
+    let i1 ← Slice.index_usize input 1#usize
+    let i2 ← Slice.index_usize input 2#usize
+    let i3 ← Slice.index_usize input 3#usize
+    let i4 ←
+      lift (core.num.I32.from_be_bytes (Array.make 4#usize [ i, i1, i2, i3 ]))
+    ok (IScalar.cast .I64 i4)
+  | 5#uscalar =>
+    let i ← Slice.index_usize input 0#usize
+    let i1 ← lift (UScalar.cast .U64 i)
+    let i2 ← i1 <<< 40#i32
+    let i3 ← Slice.index_usize input 1#usize
+    let i4 ← lift (UScalar.cast .U64 i3)
+    let i5 ← i4 <<< 32#i32
+    let i6 ← lift (i2 ||| i5)
+    let i7 ← Slice.index_usize input 2#usize
+    let i8 ← lift (UScalar.cast .U64 i7)
+    let i9 ← i8 <<< 24#i32
+    let i10 ← lift (i6 ||| i9)
+    let i11 ← Slice.index_usize input 3#usize
+    let i12 ← lift (UScalar.cast .U64 i11)
+    let i13 ← i12 <<< 16#i32
+    let i14 ← lift (i10 ||| i13)
+    let i15 ← Slice.index_usize input 4#usize
+    let i16 ← lift (UScalar.cast .U64 i15)
+    let i17 ← i16 <<< 8#i32
+    let i18 ← lift (i14 ||| i17)
+    let i19 ← Slice.index_usize input 5#usize
+    let i20 ← lift (UScalar.cast .U64 i19)
+    let bits ← lift (i18 ||| i20)
+    let i21 ← bits <<< 16#i32
+    let i22 ← lift (UScalar.hcast .I64 i21)
+    i22 >>> 16#i32
+  | _ =>
+    let i ← Slice.index_usize input 0#usize
+    let i1 ← Slice.index_usize input 1#usize
+    let i2 ← Slice.index_usize input 2#usize
+    let i3 ← Slice.index_usize input 3#usize
+    let i4 ← Slice.index_usize input 4#usize
+    let i5 ← Slice.index_usize input 5#usize
+    let i6 ← Slice.index_usize input 6#usize
+    let i7 ← Slice.index_usize input 7#usize
+    ok (core.num.I64.from_be_bytes
+      (Array.make 8#usize [ i, i1, i2, i3, i4, i5, i6, i7 ]))
+
+/-- [vsqlite_core::record::decode_value]:
+    Source: 'crates/vsqlite-core/src/record.rs', lines 112:0-133:1 -/
+def record.decode_value
+  (st : Std.U64) (input : Slice Std.U8) (offset : Std.Usize) :
+  Result (core.result.Result (record.RecordValue × Std.Usize) Error)
+  := do
+  let r ← record.serial_type_content_size st
+  match r with
+  | core.result.Result.Ok size =>
+    let i := Slice.len input
+    if offset > i
+    then ok (core.result.Result.Err Error.UnexpectedEof)
+    else
+      let i1 := Slice.len input
+      let i2 ← i1 - offset
+      if size > i2
+      then ok (core.result.Result.Err Error.UnexpectedEof)
+      else
+        let «end» ← offset + size
+        let content ←
+          core.slice.index.Slice.index
+            (core.slice.index.SliceIndexRangeUsizeSlice Std.U8) input
+            { start := offset, «end» }
+        match st with
+        | 0#uscalar =>
+          ok (core.result.Result.Ok (record.RecordValue.Null, «end»))
+        | 7#uscalar =>
+          let i3 ← record.read_be_u64 content
+          ok (core.result.Result.Ok (record.RecordValue.Real i3, «end»))
+        | 8#uscalar =>
+          ok (core.result.Result.Ok (record.RecordValue.Integer 0#i64,
+            «end»))
+        | 9#uscalar =>
+          ok (core.result.Result.Ok (record.RecordValue.Integer 1#i64,
+            «end»))
+        | _ =>
+          if 1#u64 <= st
+          then
+            if st <= 6#u64
+            then
+              let i3 ← record.read_be_signed content st
+              ok (core.result.Result.Ok (record.RecordValue.Integer i3,
+                «end»))
+            else
+              let i3 ← lift (st &&& 1#u64)
+              if i3 = 0#u64
+              then
+                let v ← alloc.slice.Slice.to_vec core.clone.CloneU8 content
+                ok (core.result.Result.Ok (record.RecordValue.Blob v, «end»))
+              else
+                let v ← alloc.slice.Slice.to_vec core.clone.CloneU8 content
+                ok (core.result.Result.Ok (record.RecordValue.Text v, «end»))
+          else
+            let i3 ← lift (st &&& 1#u64)
+            if i3 = 0#u64
+            then
+              let v ← alloc.slice.Slice.to_vec core.clone.CloneU8 content
+              ok (core.result.Result.Ok (record.RecordValue.Blob v, «end»))
+            else
+              let v ← alloc.slice.Slice.to_vec core.clone.CloneU8 content
+              ok (core.result.Result.Ok (record.RecordValue.Text v, «end»))
+  | core.result.Result.Err e => ok (core.result.Result.Err e)
+
 /-- [vsqlite_core::varint::decode_varint]:
     Source: 'crates/vsqlite-core/src/varint.rs', lines 16:0-97:1
     Visibility: public -/
@@ -699,6 +1114,43 @@ def varint.decode_varint
                                     let i23 ← lift (UScalar.cast .U64 b8)
                                     let acc8 ← lift (i22 ||| i23)
                                     ok (core.result.Result.Ok (acc8, 9#usize))
+
+/-- [vsqlite_core::record::decode_values]:
+    Source: 'crates/vsqlite-core/src/record.rs', lines 135:0-167:1 -/
+def record.decode_values
+  (input : Slice Std.U8) (header_offset : Std.Usize) (header_end : Std.Usize)
+  (payload_offset : Std.Usize) (values : alloc.vec.Vec record.RecordValue) :
+  Result (core.result.Result (alloc.vec.Vec record.RecordValue) Error)
+  := do
+  if header_offset = header_end
+  then
+    let i := Slice.len input
+    if payload_offset = i
+    then ok (core.result.Result.Ok values)
+    else ok (core.result.Result.Err Error.Corrupt)
+  else
+    let s ←
+      core.slice.index.Slice.index (core.slice.index.SliceIndexRangeUsizeSlice
+        Std.U8) input { start := header_offset, «end» := header_end }
+    let r ← varint.decode_varint s
+    match r with
+    | core.result.Result.Ok p =>
+      let (st, st_len) := p
+      let i ← header_end - header_offset
+      if st_len > i
+      then ok (core.result.Result.Err Error.Corrupt)
+      else
+        let next_header ← header_offset + st_len
+        let r1 ← record.decode_value st input payload_offset
+        match r1 with
+        | core.result.Result.Ok p1 =>
+          let (value, next_payload) := p1
+          let values1 ← alloc.vec.Vec.push values value
+          record.decode_values input next_header header_end next_payload
+            values1
+        | core.result.Result.Err e => ok (core.result.Result.Err e)
+    | core.result.Result.Err e => ok (core.result.Result.Err e)
+partial_fixpoint
 
 /-- [vsqlite_core::varint::encode_varint]:
     Source: 'crates/vsqlite-core/src/varint.rs', lines 101:0-166:1
@@ -946,5 +1398,320 @@ def varint.encode_varint
                   let i33 ← lift (UScalar.cast .U8 i32)
                   let out9 ← Array.update out8 8#usize i33
                   ok (9#usize, out9)
+
+/-- [vsqlite_core::record::decode_record]:
+    Source: 'crates/vsqlite-core/src/record.rs', lines 175:0-197:1
+    Visibility: public -/
+def record.decode_record
+  (input : Slice Std.U8) :
+  Result (core.result.Result (alloc.vec.Vec record.RecordValue) Error)
+  := do
+  let r ← varint.decode_varint input
+  match r with
+  | core.result.Result.Ok p =>
+    let (header_size_u64, size_len) := p
+    let canonical := Array.repeat 9#usize 0#u8
+    let (canonical_len, _) ← varint.encode_varint header_size_u64 canonical
+    if canonical_len != size_len
+    then ok (core.result.Result.Err Error.Corrupt)
+    else
+      let i ← lift (UScalar.cast .U64 size_len)
+      if header_size_u64 < i
+      then ok (core.result.Result.Err Error.Corrupt)
+      else
+        let i1 := Slice.len input
+        let i2 ← lift (UScalar.cast .U64 i1)
+        if header_size_u64 > i2
+        then ok (core.result.Result.Err Error.Corrupt)
+        else
+          let i3 ← lift (UScalar.cast .Usize header_size_u64)
+          let i4 ← lift (UScalar.cast .Usize header_size_u64)
+          record.decode_values input size_len i3 i4 (alloc.vec.Vec.new
+            record.RecordValue)
+  | core.result.Result.Err e => ok (core.result.Result.Err e)
+
+/-- [vsqlite_core::record::value_serial_type]:
+    Source: 'crates/vsqlite-core/src/record.rs', lines 199:0-217:1 -/
+def record.value_serial_type
+  (value : record.RecordValue) :
+  Result (core.result.Result Std.U64 Error)
+  := do
+  match value with
+  | record.RecordValue.Null => ok (core.result.Result.Ok 0#u64)
+  | record.RecordValue.Integer v =>
+    let i ← record.integer_serial_type v
+    ok (core.result.Result.Ok i)
+  | record.RecordValue.Real _ => ok (core.result.Result.Ok 7#u64)
+  | record.RecordValue.Blob bytes =>
+    let i := alloc.vec.Vec.len bytes
+    let len ← lift (UScalar.cast .U64 i)
+    let i1 ← core.num.U64.MAX - 13#u64
+    let i2 ← i1 / 2#u64
+    if len > i2
+    then ok (core.result.Result.Err Error.Corrupt)
+    else
+      let i3 ← len * 2#u64
+      let i4 ← 12#u64 + i3
+      ok (core.result.Result.Ok i4)
+  | record.RecordValue.Text bytes =>
+    let i := alloc.vec.Vec.len bytes
+    let len ← lift (UScalar.cast .U64 i)
+    let i1 ← core.num.U64.MAX - 13#u64
+    let i2 ← i1 / 2#u64
+    if len > i2
+    then ok (core.result.Result.Err Error.Corrupt)
+    else
+      let i3 ← len * 2#u64
+      let i4 ← 13#u64 + i3
+      ok (core.result.Result.Ok i4)
+
+/-- [vsqlite_core::record::serial_types_len]:
+    Source: 'crates/vsqlite-core/src/record.rs', lines 219:0-236:1 -/
+def record.serial_types_len
+  (values : Slice record.RecordValue) :
+  Result (core.result.Result (Std.Usize × Std.Usize) Error)
+  := do
+  let b ← core.slice.Slice.is_empty values
+  if b
+  then ok (core.result.Result.Ok (0#usize, 0#usize))
+  else
+    let rv ← Slice.index_usize values 0#usize
+    let r ← record.value_serial_type rv
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let s ←
+        core.slice.index.Slice.index
+          (core.slice.index.SliceIndexRangeFromUsizeSlice record.RecordValue)
+          values { start := 1#usize }
+      let r1 ← record.serial_types_len s
+      let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+      match cf1 with
+      | core.ops.control_flow.ControlFlow.Continue val1 =>
+        let (header_len, payload_len) := val1
+        let st_buf := Array.repeat 9#usize 0#u8
+        let (st_len, _) ← varint.encode_varint val st_buf
+        let r2 ← record.serial_type_content_size val
+        let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+        match cf2 with
+        | core.ops.control_flow.ControlFlow.Continue val2 =>
+          let o ← lift (Usize.checked_add header_len st_len)
+          let o1 ← lift (Usize.checked_add payload_len val2)
+          match o with
+          | none => ok (core.result.Result.Err Error.Corrupt)
+          | some h =>
+            match o1 with
+            | none => ok (core.result.Result.Err Error.Corrupt)
+            | some p => ok (core.result.Result.Ok (h, p))
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            (Std.Usize × Std.Usize) (core.convert.FromSame Error) residual
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          (Std.Usize × Std.Usize) (core.convert.FromSame Error) residual
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        (Std.Usize × Std.Usize) (core.convert.FromSame Error) residual
+partial_fixpoint
+
+/-- [vsqlite_core::record::push_varint]:
+    Source: 'crates/vsqlite-core/src/record.rs', lines 238:0-242:1 -/
+def record.push_varint
+  (out : alloc.vec.Vec Std.U8) (value : Std.U64) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  let encoded := Array.repeat 9#usize 0#u8
+  let (size, encoded1) ← varint.encode_varint value encoded
+  let s ←
+    core.array.Array.index (core.ops.index.IndexSlice
+      (core.slice.index.SliceIndexRangeToUsizeSlice Std.U8)) encoded1
+      { «end» := size }
+  alloc.vec.Vec.extend_from_slice core.clone.CloneU8 out s
+
+/-- [vsqlite_core::record::encode_serial_types]:
+    Source: 'crates/vsqlite-core/src/record.rs', lines 244:0-252:1 -/
+def record.encode_serial_types
+  (values : Slice record.RecordValue) (out : alloc.vec.Vec Std.U8) :
+  Result ((core.result.Result Unit Error) × (alloc.vec.Vec Std.U8))
+  := do
+  let b ← core.slice.Slice.is_empty values
+  if b
+  then ok (core.result.Result.Ok (), out)
+  else
+    let rv ← Slice.index_usize values 0#usize
+    let r ← record.value_serial_type rv
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let out1 ← record.push_varint out val
+      let s ←
+        core.slice.index.Slice.index
+          (core.slice.index.SliceIndexRangeFromUsizeSlice record.RecordValue)
+          values { start := 1#usize }
+      record.encode_serial_types s out1
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame Error) residual
+      ok (r1, out)
+partial_fixpoint
+
+/-- [vsqlite_core::record::encode_integer]:
+    Source: 'crates/vsqlite-core/src/record.rs', lines 254:0-264:1 -/
+def record.encode_integer
+  (out : alloc.vec.Vec Std.U8) (value : Std.I64) (st : Std.U64) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  match st with
+  | 1#uscalar =>
+    let i ← lift (IScalar.hcast .U8 value)
+    alloc.vec.Vec.push out i
+  | 2#uscalar =>
+    let i ← lift (IScalar.cast .I16 value)
+    let a ← lift (core.num.I16.to_be_bytes i)
+    let s ← lift (Array.to_slice a)
+    alloc.vec.Vec.extend_from_slice core.clone.CloneU8 out s
+  | 3#uscalar =>
+    let a ← lift (core.num.I64.to_be_bytes value)
+    let s ←
+      core.array.Array.index (core.ops.index.IndexSlice
+        (core.slice.index.SliceIndexRangeFromUsizeSlice Std.U8)) a
+        { start := 5#usize }
+    alloc.vec.Vec.extend_from_slice core.clone.CloneU8 out s
+  | 4#uscalar =>
+    let i ← lift (IScalar.cast .I32 value)
+    let a ← lift (core.num.I32.to_be_bytes i)
+    let s ← lift (Array.to_slice a)
+    alloc.vec.Vec.extend_from_slice core.clone.CloneU8 out s
+  | 5#uscalar =>
+    let a ← lift (core.num.I64.to_be_bytes value)
+    let s ←
+      core.array.Array.index (core.ops.index.IndexSlice
+        (core.slice.index.SliceIndexRangeFromUsizeSlice Std.U8)) a
+        { start := 2#usize }
+    alloc.vec.Vec.extend_from_slice core.clone.CloneU8 out s
+  | 6#uscalar =>
+    let a ← lift (core.num.I64.to_be_bytes value)
+    let s ← lift (Array.to_slice a)
+    alloc.vec.Vec.extend_from_slice core.clone.CloneU8 out s
+  | _ => ok out
+
+/-- [vsqlite_core::record::encode_values]:
+    Source: 'crates/vsqlite-core/src/record.rs', lines 266:0-278:1 -/
+def record.encode_values
+  (values : Slice record.RecordValue) (out : alloc.vec.Vec Std.U8) :
+  Result ((core.result.Result Unit Error) × (alloc.vec.Vec Std.U8))
+  := do
+  let b ← core.slice.Slice.is_empty values
+  if b
+  then ok (core.result.Result.Ok (), out)
+  else
+    let rv ← Slice.index_usize values 0#usize
+    let out1 ←
+      match rv with
+      | record.RecordValue.Null => ok out
+      | record.RecordValue.Integer v =>
+        do
+        let i ← record.integer_serial_type v
+        record.encode_integer out v i
+      | record.RecordValue.Real bits =>
+        do
+        let a ← lift (core.num.U64.to_be_bytes bits)
+        let s ← lift (Array.to_slice a)
+        alloc.vec.Vec.extend_from_slice core.clone.CloneU8 out s
+      | record.RecordValue.Blob bytes =>
+        let s := alloc.vec.Vec.deref bytes
+        alloc.vec.Vec.extend_from_slice core.clone.CloneU8 out s
+      | record.RecordValue.Text bytes =>
+        let s := alloc.vec.Vec.deref bytes
+        alloc.vec.Vec.extend_from_slice core.clone.CloneU8 out s
+    let s ←
+      core.slice.index.Slice.index
+        (core.slice.index.SliceIndexRangeFromUsizeSlice record.RecordValue)
+        values { start := 1#usize }
+    record.encode_values s out1
+partial_fixpoint
+
+/-- [vsqlite_core::record::record_header_size]:
+    Source: 'crates/vsqlite-core/src/record.rs', lines 283:0-305:1 -/
+def record.record_header_size
+  (serial_len : Std.Usize) : Result (core.result.Result Std.Usize Error) := do
+  let s ← lift (UScalar.cast .U64 serial_len)
+  let size_len ←
+    if s <= 126#u64
+    then ok 1#usize
+    else
+      if s <= 16381#u64
+      then ok 2#usize
+      else
+        if s <= 2097148#u64
+        then ok 3#usize
+        else
+          if s <= 268435451#u64
+          then ok 4#usize
+          else
+            if s <= 34359738362#u64
+            then ok 5#usize
+            else
+              if s <= 4398046511097#u64
+              then ok 6#usize
+              else
+                if s <= 562949953421304#u64
+                then ok 7#usize
+                else
+                  if s <= 72057594037927927#u64
+                  then ok 8#usize
+                  else ok 9#usize
+  let o ← lift (Usize.checked_add serial_len size_len)
+  core.option.Option.ok_or o Error.Corrupt
+
+/-- [vsqlite_core::record::encode_record]:
+    Source: 'crates/vsqlite-core/src/record.rs', lines 307:0-316:1
+    Visibility: public -/
+def record.encode_record
+  (values : Slice record.RecordValue) :
+  Result (core.result.Result (alloc.vec.Vec Std.U8) Error)
+  := do
+  let r ← record.serial_types_len values
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let (serial_len, payload_len) := val
+    let r1 ← record.record_header_size serial_len
+    let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+    match cf1 with
+    | core.ops.control_flow.ControlFlow.Continue val1 =>
+      let o ← lift (Usize.checked_add val1 payload_len)
+      let r2 ← core.option.Option.ok_or o Error.Corrupt
+      let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r2
+      match cf2 with
+      | core.ops.control_flow.ControlFlow.Continue val2 =>
+        let out := alloc.vec.Vec.with_capacity Std.U8 val2
+        let i ← lift (UScalar.cast .U64 val1)
+        let out1 ← record.push_varint out i
+        let (r3, out2) ← record.encode_serial_types values out1
+        let cf3 ← core.result.Result.Insts.CoreOpsTry.branch r3
+        match cf3 with
+        | core.ops.control_flow.ControlFlow.Continue _ =>
+          let (r4, out3) ← record.encode_values values out2
+          let cf4 ← core.result.Result.Insts.CoreOpsTry.branch r4
+          match cf4 with
+          | core.ops.control_flow.ControlFlow.Continue _ =>
+            ok (core.result.Result.Ok out3)
+          | core.ops.control_flow.ControlFlow.Break residual =>
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              (alloc.vec.Vec Std.U8) (core.convert.FromSame Error) residual
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            (alloc.vec.Vec Std.U8) (core.convert.FromSame Error) residual
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          (alloc.vec.Vec Std.U8) (core.convert.FromSame Error) residual
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        (alloc.vec.Vec Std.U8) (core.convert.FromSame Error) residual
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      (alloc.vec.Vec Std.U8) (core.convert.FromSame Error) residual
 
 end vsqlite_core

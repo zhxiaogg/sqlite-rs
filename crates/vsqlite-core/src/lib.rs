@@ -13,6 +13,7 @@ extern crate std;
 
 pub mod header;
 pub mod pager;
+pub mod record;
 pub mod varint;
 pub mod vfs;
 pub mod wal_codec;
@@ -22,6 +23,9 @@ pub use header::{
     SQLITE_HEADER_SIZE,
 };
 pub use pager::{PageCache, PageNo, PageSlot, PageSlotId, Pager, PagerError, TxMode};
+pub use record::{
+    RecordValue, decode_record, encode_record, integer_serial_type, serial_type_content_size,
+};
 pub use varint::{decode_varint, encode_varint};
 pub use vfs::IoError;
 pub use wal_codec::{
