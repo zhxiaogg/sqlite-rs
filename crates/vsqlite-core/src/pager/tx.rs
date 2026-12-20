@@ -1,13 +1,16 @@
 use alloc::vec::Vec;
 
 use crate::vfs::DiskFile;
-use crate::wal::WalWriter;
+use crate::wal::{recover_wal_file, WalIndex, WalRecovery, WalWriter};
 
 use super::{PageCache, PageNo, PageSlotId, PagerError, TxMode};
 
-/// A logical pager with fixed-size pages and rollback-only write transactions.
+/// A logical pager with fixed-size pages, WAL-first read routing, and
+/// rollback-only / WAL-committed write transactions.
 pub struct Pager<F: DiskFile> {
     file: F,
+    wal_file: Option<F>,
+    wal_index: WalIndex,
     cache: PageCache,
     snapshot: Option<PageCache>,
     page_size: usize,
@@ -20,17 +23,44 @@ impl<F: DiskFile> Pager<F> {
         if page_size == 0 {
             return Err(PagerError::InvalidPageSize);
         }
-        let page_size_u64 = u64::try_from(page_size).map_err(|_| PagerError::InvalidPageSize)?;
+        let page_size_u32 = u32::try_from(page_size).map_err(|_| PagerError::InvalidPageSize)?;
+        let page_size_u64 = u64::from(page_size_u32);
         page_size_u64
             .checked_mul(u32::MAX as u64)
             .ok_or(PagerError::InvalidPageSize)?;
         Ok(Self {
             file,
+            wal_file: None,
+            wal_index: WalIndex::empty(page_size_u32),
             cache: PageCache::new(capacity)?,
             snapshot: None,
             page_size,
             mode: TxMode::Idle,
         })
+    }
+
+    /// Opens a database paired with its `.db-wal` file, runs total crash recovery
+    /// (`recover_wal_file`) to populate the in-memory [`WalIndex`], and returns an
+    /// idle [`Pager`] whose [`Pager::read_page`] routes WAL-first.
+    ///
+    /// If the WAL contains a valid 32-byte header whose `page_size` differs from
+    /// `page_size`, returns [`PagerError::InvalidPageSize`].
+    pub fn open_and_recover(
+        file: F,
+        wal_file: F,
+        page_size: usize,
+        capacity: usize,
+    ) -> Result<Self, PagerError> {
+        let mut pager = Self::new(file, page_size, capacity)?;
+        let recovery = recover_wal_file(&wal_file)?;
+        if let Some(header) = recovery.header {
+            if header.page_size as usize != page_size {
+                return Err(PagerError::InvalidPageSize);
+            }
+            pager.wal_index = recovery.index;
+        }
+        pager.wal_file = Some(wal_file);
+        Ok(pager)
     }
 
     pub fn mode(&self) -> TxMode {
@@ -51,6 +81,51 @@ impl<F: DiskFile> Pager<F> {
 
     pub fn file_mut(&mut self) -> &mut F {
         &mut self.file
+    }
+
+    /// Borrows the recovered in-memory [`WalIndex`].
+    pub fn wal_index(&self) -> &WalIndex {
+        &self.wal_index
+    }
+
+    /// Borrows the attached `.db-wal` file, if opened via [`Pager::open_and_recover`].
+    pub fn wal_file(&self) -> Option<&F> {
+        self.wal_file.as_ref()
+    }
+
+    /// Mutably borrows the attached `.db-wal` file, if opened via [`Pager::open_and_recover`].
+    pub fn wal_file_mut(&mut self) -> Option<&mut F> {
+        self.wal_file.as_mut()
+    }
+
+    /// Consumes the pager and returns `(db_file, wal_file)`.
+    pub fn into_files(self) -> (F, Option<F>) {
+        (self.file, self.wal_file)
+    }
+
+    /// Re-runs WAL crash recovery on the attached `.db-wal` file (if any) and
+    /// clears the page cache so subsequent reads reflect the recovered WAL state.
+    pub fn recover(&mut self) -> Result<WalRecovery, PagerError> {
+        if self.mode != TxMode::Idle {
+            return Err(PagerError::TransactionActive);
+        }
+        let page_size_u32 =
+            u32::try_from(self.page_size).map_err(|_| PagerError::InvalidPageSize)?;
+        let recovery = match self.wal_file.as_ref() {
+            Some(wal) => recover_wal_file(wal)?,
+            None => WalRecovery::empty(),
+        };
+        if let Some(header) = recovery.header {
+            if header.page_size as usize != self.page_size {
+                return Err(PagerError::InvalidPageSize);
+            }
+            self.wal_index = recovery.index.clone();
+        } else {
+            self.wal_index = WalIndex::empty(page_size_u32);
+        }
+        self.cache = PageCache::new(self.cache.capacity())?;
+        self.snapshot = None;
+        Ok(recovery)
     }
 
     /// Starts a read transaction. A read can be upgraded to a write while idle
@@ -84,6 +159,11 @@ impl<F: DiskFile> Pager<F> {
     }
 
     /// Returns a pinned slot containing `page_no`, loading it on a cache miss.
+    ///
+    /// When a `.db-wal` file is attached (via [`Pager::open_and_recover`]),
+    /// cache misses consult [`WalIndex::lookup`] first and read the latest
+    /// committed WAL frame payload if present; otherwise they fall back to the
+    /// main `.db` file.
     pub fn read_page(&mut self, page_no: PageNo) -> Result<PageSlotId, PagerError> {
         if self.mode == TxMode::Idle {
             return Err(PagerError::NoTransaction);
@@ -94,8 +174,15 @@ impl<F: DiskFile> Pager<F> {
         }
 
         let id = self.cache.victim()?;
-        let offset = self.page_offset(page_no)?;
         let mut bytes = self.zeroed_page()?;
+        if let Some(frame_no) = self.wal_index.lookup(page_no) {
+            if let Some(ref wal) = self.wal_file {
+                let offset = self.wal_index.frame_page_offset(frame_no)?;
+                wal.read_at(offset, &mut bytes)?;
+                return self.cache.load(id, page_no, bytes);
+            }
+        }
+        let offset = self.page_offset(page_no)?;
         self.file.read_at(offset, &mut bytes)?;
         self.cache.load(id, page_no, bytes)
     }

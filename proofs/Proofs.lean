@@ -9,3 +9,4 @@ import Proofs.Varint
 import Proofs.Header
 import Proofs.PagerCache
 import Proofs.WalCommit
+import Proofs.WalRecovery
