@@ -363,7 +363,7 @@ dependencies = [
 
 [[package]]
 name = "vsqlite-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "vsqlite-core",
  "vsqlite-sql",
@@ -379,6 +379,7 @@ name = "vsqlite-sql"
 version = "0.1.0"
 dependencies = [
  "vsqlite-core",
+ "vsqlite-vfs",
 ]
 
 [[package]]

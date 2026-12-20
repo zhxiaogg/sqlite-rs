@@ -1,6 +1,6 @@
 [package]
 name = "vsqlite-cli"
-version = "0.3.0"
+version = "0.4.0"
 description = "Playable CLI inspector, catalog/B-Tree reader, recovery, checkpoint, and codec tool for vsqlite"
 edition.workspace = true
 license.workspace = true

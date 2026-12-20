@@ -28,15 +28,31 @@ lake build
 ./ci/audit.sh
 ```
 
-## Try the `vsqlite` CLI (v0.3)
+## Try the `vsqlite` CLI (v0.4)
 
-Build the playable CLI binary calling our verified `vsqlite-core` codecs, B-Tree cursors, WAL recovery/checkpoint, `Pager<PosixFile>`, and `vsqlite-sql` catalog loader:
+Build the playable CLI binary calling our verified `vsqlite-core` codecs, B-Tree cursors, WAL recovery/checkpoint, `Pager<PosixFile>`, and `vsqlite-sql` `Connection` & catalog loader:
 
 ```bash
 cargo build --release -p vsqlite-cli
 ```
 
-Then run it directly on any SQLite3 `.db` file (and optional sibling `.db-wal`):
+### Interactive SQL REPL & Batch Mode
+
+```bash
+# Start an interactive SQL REPL (creates demo.db if missing)
+./target/release/vsqlite demo.db
+
+# Execute multiple ';'-separated SQL statements in batch mode (shorthand or explicit `sql`)
+./target/release/vsqlite demo.db -c "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO items VALUES (1, 'alpha'); SELECT * FROM items;"
+./target/release/vsqlite sql demo.db --mode csv --headers on -c "SELECT id, name FROM items ORDER BY id;"
+
+# Pipe multi-line SQL and dot-commands (.tables, .schema, .mode, .headers, .help, .quit)
+printf ".tables\n.mode list\nSELECT * FROM items;\n.quit\n" | ./target/release/vsqlite demo.db
+```
+
+### Storage Inspector & Codec Subcommands
+
+Run inspector commands directly on any SQLite3 `.db` file (and optional sibling `.db-wal`):
 
 ```bash
 # Decode the 100-byte database header (and validate <path.db>-wal if present)
