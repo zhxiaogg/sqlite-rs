@@ -306,6 +306,37 @@ impl<'a, F: DiskFile> PagerPageStore<'a, F> {
         res
     }
 
+    /// Borrows the full `page_size` bytes of `page` directly from the WAL-first pager
+    /// cache with zero copying.
+    pub fn read_full_page_ref(&mut self, page: PageId) -> Result<&[u8], Error> {
+        if !is_in_range(page, self.page_count) {
+            return Err(Error::Corrupt);
+        }
+        let expected = self.pager.page_size();
+        let bytes = self.pager.read_page_ref(page).map_err(|_| Error::Corrupt)?;
+        if bytes.len() != expected {
+            return Err(Error::Corrupt);
+        }
+        Ok(bytes)
+    }
+
+    /// Mutably borrows the full `page_size` bytes of `page` directly from the pager
+    /// cache, marking it dirty for in-place mutation.
+    pub fn write_full_page_mut(&mut self, page: PageId) -> Result<&mut [u8], Error> {
+        if !is_in_range(page, self.page_count) {
+            return Err(Error::Corrupt);
+        }
+        let expected = self.pager.page_size();
+        let bytes = self
+            .pager
+            .write_page_mut(page)
+            .map_err(|_| Error::Corrupt)?;
+        if bytes.len() != expected {
+            return Err(Error::Corrupt);
+        }
+        Ok(bytes)
+    }
+
     /// Reads the usable prefix of `page` through the pager and immediately unpins the slot.
     pub fn read_usable(&mut self, page: PageId) -> Result<Vec<u8>, Error> {
         if !is_in_range(page, self.page_count) {

@@ -20,7 +20,7 @@ use crate::btree::overflow::{
     default_overflow_fuel, overflow_page_capacity, overflow_pages_needed, OverflowPageReader,
     PageSliceStore, VecPageStore, OVERFLOW_HEADER_SIZE,
 };
-use crate::btree::page::{decode_page, PageConfig, SlottedPage};
+use crate::btree::page::{decode_page, PageConfig, RawSlottedPage, SlottedPage};
 use crate::header::{is_valid_page_size, MIN_USABLE_PAGE_SIZE};
 use crate::pager::PageNo;
 use crate::record::{decode_record, RecordValue};
@@ -53,6 +53,13 @@ pub trait BTreePageStore {
 
     /// Reads the full `page_size()` bytes of 1-based `page_no`.
     fn read_btree_page(&mut self, page_no: u32) -> Result<Vec<u8>, Error>;
+
+    /// Zero-copy borrowed read of the full `page_size()` bytes of 1-based `page_no`,
+    /// if supported by the backing store. Returns `Ok(None)` to fall back to
+    /// [`Self::read_btree_page`].
+    fn read_btree_page_ref(&mut self, _page_no: u32) -> Result<Option<&[u8]>, Error> {
+        Ok(None)
+    }
 }
 
 /// Writable and extensible page store for B-tree mutation (insertion, splitting,
@@ -62,6 +69,13 @@ pub trait BTreePageStore {
 pub trait BTreePageStoreMut: BTreePageStore + FreelistPageStore {
     /// Writes the full `page_size()` bytes of 1-based `page_no`.
     fn write_btree_page(&mut self, page_no: u32, data: &[u8]) -> Result<(), Error>;
+
+    /// Zero-copy mutable borrow of an existing full `page_size()`-byte page for in-place
+    /// slotted-page mutation, if supported by the backing store. Returns `Ok(None)` to
+    /// fall back to [`Self::write_btree_page`].
+    fn write_btree_page_mut(&mut self, _page_no: u32) -> Result<Option<&mut [u8]>, Error> {
+        Ok(None)
+    }
 }
 
 impl BTreePageStore for PageSliceStore<'_> {
@@ -80,6 +94,12 @@ impl BTreePageStore for PageSliceStore<'_> {
     fn read_btree_page(&mut self, page_no: u32) -> Result<Vec<u8>, Error> {
         self.read_full_page(page_no)
             .map(|s| s.to_vec())
+            .ok_or(Error::Corrupt)
+    }
+
+    fn read_btree_page_ref(&mut self, page_no: u32) -> Result<Option<&[u8]>, Error> {
+        self.read_full_page(page_no)
+            .map(Some)
             .ok_or(Error::Corrupt)
     }
 }
@@ -112,6 +132,17 @@ impl BTreePageStore for VecPageStore {
             .ok_or(Error::Corrupt)?;
         Ok(page.clone())
     }
+
+    fn read_btree_page_ref(&mut self, page_no: u32) -> Result<Option<&[u8]>, Error> {
+        if page_no == 0 {
+            return Err(Error::Corrupt);
+        }
+        let page = self
+            .pages()
+            .get((page_no - 1) as usize)
+            .ok_or(Error::Corrupt)?;
+        Ok(Some(page.as_slice()))
+    }
 }
 
 impl BTreePageStoreMut for VecPageStore {
@@ -126,6 +157,18 @@ impl BTreePageStoreMut for VecPageStore {
         }
         slot.copy_from_slice(data);
         Ok(())
+    }
+
+    fn write_btree_page_mut(&mut self, page_no: u32) -> Result<Option<&mut [u8]>, Error> {
+        let ps = BTreePageStore::page_size(self) as usize;
+        if page_no == 0 {
+            return Err(Error::Corrupt);
+        }
+        let slot = self.page_mut(page_no).ok_or(Error::Corrupt)?;
+        if slot.len() != ps {
+            return Err(Error::Corrupt);
+        }
+        Ok(Some(slot.as_mut_slice()))
     }
 }
 
@@ -148,12 +191,22 @@ impl<F: DiskFile> BTreePageStore for PagerPageStore<'_, F> {
         let pid = page_id(page_no)?;
         self.read_full_page(pid)
     }
+
+    fn read_btree_page_ref(&mut self, page_no: u32) -> Result<Option<&[u8]>, Error> {
+        let pid = page_id(page_no)?;
+        self.read_full_page_ref(pid).map(Some)
+    }
 }
 
 impl<F: DiskFile> BTreePageStoreMut for PagerPageStore<'_, F> {
     fn write_btree_page(&mut self, page_no: u32, data: &[u8]) -> Result<(), Error> {
         let pid = page_id(page_no)?;
         self.write_full_page(pid, data)
+    }
+
+    fn write_btree_page_mut(&mut self, page_no: u32) -> Result<Option<&mut [u8]>, Error> {
+        let pid = page_id(page_no)?;
+        self.write_full_page_mut(pid).map(Some)
     }
 }
 
@@ -207,6 +260,31 @@ pub(crate) fn load_slotted_page<S: BTreePageStore>(
     decode_page(cfg, &bytes)
 }
 
+/// Borrows a raw B-tree page from `store` with zero copying (when supported) and invokes
+/// `f` with a validated [`RawSlottedPage`] view.
+#[inline]
+pub(crate) fn with_raw_page<S: BTreePageStore, R, F>(
+    store: &mut S,
+    page_no: u32,
+    f: F,
+) -> Result<R, Error>
+where
+    F: FnOnce(RawSlottedPage<'_>) -> Result<R, Error>,
+{
+    if page_no == 0 || page_no > store.page_count() {
+        return Err(Error::Corrupt);
+    }
+    let ps = store.page_size();
+    let cfg = PageConfig::new(ps, store.reserved_bytes(), page_no == 1)?;
+    if let Some(bytes) = store.read_btree_page_ref(page_no)? {
+        let raw = RawSlottedPage::parse(cfg, bytes)?;
+        return f(raw);
+    }
+    let owned = store.read_btree_page(page_no)?;
+    let raw = RawSlottedPage::parse(cfg, &owned)?;
+    f(raw)
+}
+
 #[inline]
 fn read_be_u32(slice: &[u8]) -> Result<u32, Error> {
     if slice.len() < 4 {
@@ -224,6 +302,12 @@ pub fn materialize_cell_payload<S: BTreePageStore>(
     let (total_u64, inline_payload, overflow_page) =
         cell.payload_info().ok_or(Error::Corrupt)?;
     let total_len = usize::try_from(total_u64).map_err(|_| Error::Corrupt)?;
+    if overflow_page.is_none() {
+        if inline_payload.len() != total_len {
+            return Err(Error::Corrupt);
+        }
+        return Ok((inline_payload.to_vec(), Vec::new()));
+    }
     if inline_payload.len() > total_len {
         return Err(Error::Corrupt);
     }

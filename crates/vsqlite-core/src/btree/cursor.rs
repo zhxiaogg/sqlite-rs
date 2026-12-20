@@ -3,17 +3,17 @@
 //! Supports both **Table B+Trees** (`0x05`/`0x0D`, `i64` rowid keys, leaf payloads) and
 //! **Index B-Trees** (`0x02`/`0x0A`, full SQLite3 record keys on both interior and leaf
 //! pages) over any [`BTreePageStore`] (including WAL-first [`PagerPageStore`]),
-//! materializing overflow payloads cleanly via Phase 2.2 without recursion or `unsafe`.
+//! operating zero-copy over borrowed pages and materializing overflow payloads cleanly
+//! via Phase 2.2 without recursion or `unsafe`.
 
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
 use crate::btree::arena::page_id;
-use crate::btree::cell::{parse_cell, ParsedCell};
+use crate::btree::cell::{PageKind, ParsedCell};
 use crate::btree::key::{compare_record, compare_rowid, BinaryCollation, Collation};
-use crate::btree::page::SlottedPage;
 use crate::btree::tree::{
-    load_slotted_page, materialize_cell_payload, store_usable_size, BTreePageStore, TreeKind,
+    materialize_cell_payload, store_usable_size, with_raw_page, BTreePageStore, TreeKind,
     ValidatedTree,
 };
 use crate::pager::PageNo;
@@ -81,44 +81,75 @@ fn record_satisfies_upper<C: Collation>(
     }
 }
 
-/// Parses the `(left_child, rowid)` of an `InteriorTable` cell at `idx`.
-fn interior_table_cell(page: &SlottedPage, usable_size: usize, idx: usize) -> Result<(u32, i64), Error> {
-    let slot = page.cells.get(idx).ok_or(Error::Corrupt)?;
-    match parse_cell(page.kind, usable_size, &slot.data)? {
-        ParsedCell::InteriorTable {
-            left_child, rowid, ..
-        } => Ok((left_child, rowid)),
-        _ => Err(Error::Corrupt),
+enum RawPayload {
+    Inline(Vec<u8>),
+    Overflow {
+        total_payload_len: u64,
+        inline: Vec<u8>,
+        overflow_page: u32,
+    },
+}
+
+fn finish_raw_payload<S: BTreePageStore>(
+    store: &mut S,
+    raw: RawPayload,
+) -> Result<Vec<u8>, Error> {
+    match raw {
+        RawPayload::Inline(bytes) => Ok(bytes),
+        RawPayload::Overflow {
+            total_payload_len,
+            inline,
+            overflow_page,
+        } => {
+            let synth = ParsedCell::LeafTable {
+                total_payload_len,
+                rowid: 0,
+                inline_payload: &inline,
+                overflow_page: Some(overflow_page),
+                byte_len: 0,
+            };
+            let (payload, _ov) = materialize_cell_payload(store, &synth)?;
+            Ok(payload)
+        }
     }
 }
 
-/// Parses the `rowid` of a `LeafTable` cell at `idx`.
-fn leaf_table_rowid(page: &SlottedPage, usable_size: usize, idx: usize) -> Result<i64, Error> {
-    let slot = page.cells.get(idx).ok_or(Error::Corrupt)?;
-    match parse_cell(page.kind, usable_size, &slot.data)? {
-        ParsedCell::LeafTable { rowid, .. } => Ok(rowid),
-        _ => Err(Error::Corrupt),
-    }
-}
-
-/// Materializes `(rowid, payload)` for a `LeafTable` cell at `idx`.
+/// Materializes `(rowid, payload)` for a `LeafTable` cell at `idx` on `page_no`.
 fn read_leaf_table_entry<S: BTreePageStore>(
     store: &mut S,
-    page: &SlottedPage,
-    usable_size: usize,
+    page_no: u32,
     idx: usize,
-) -> Result<(i64, Vec<u8>), Error> {
-    let slot = page.cells.get(idx).ok_or(Error::Corrupt)?;
-    let parsed = parse_cell(page.kind, usable_size, &slot.data)?;
-    let rowid = match parsed {
-        ParsedCell::LeafTable { rowid, .. } => rowid,
-        _ => return Err(Error::Corrupt),
-    };
-    let (payload, _ov) = materialize_cell_payload(store, &parsed)?;
+) -> Result<TableEntry, Error> {
+    let (rowid, raw_payload) = with_raw_page(store, page_no, |raw| {
+        if raw.kind() != PageKind::LeafTable {
+            return Err(Error::Corrupt);
+        }
+        match raw.parse_cell_at(idx)? {
+            ParsedCell::LeafTable {
+                total_payload_len,
+                rowid,
+                inline_payload,
+                overflow_page,
+                ..
+            } => {
+                let rp = match overflow_page {
+                    None => RawPayload::Inline(inline_payload.to_vec()),
+                    Some(ov) => RawPayload::Overflow {
+                        total_payload_len,
+                        inline: inline_payload.to_vec(),
+                        overflow_page: ov,
+                    },
+                };
+                Ok((rowid, rp))
+            }
+            _ => Err(Error::Corrupt),
+        }
+    })?;
+    let payload = finish_raw_payload(store, raw_payload)?;
     Ok((rowid, payload))
 }
 
-/// Materializes `(record, payload)` for an `InteriorIndex` or `LeafIndex` cell.
+/// Materializes `(record, payload)` for an `InteriorIndex` or `LeafIndex` cell on `page_no`.
 struct ParsedIndexCell {
     record: Vec<RecordValue>,
     payload: Vec<u8>,
@@ -126,21 +157,69 @@ struct ParsedIndexCell {
 
 fn read_index_entry<S: BTreePageStore>(
     store: &mut S,
-    page: &SlottedPage,
-    usable_size: usize,
+    page_no: u32,
     idx: usize,
 ) -> Result<ParsedIndexCell, Error> {
-    let slot = page.cells.get(idx).ok_or(Error::Corrupt)?;
-    let parsed = parse_cell(page.kind, usable_size, &slot.data)?;
-    if !matches!(
-        parsed,
-        ParsedCell::InteriorIndex { .. } | ParsedCell::LeafIndex { .. }
-    ) {
-        return Err(Error::Corrupt);
+    enum Extracted {
+        Inline(Vec<RecordValue>, Vec<u8>),
+        Overflow {
+            total_payload_len: u64,
+            inline: Vec<u8>,
+            overflow_page: u32,
+        },
     }
-    let (payload, _ov) = materialize_cell_payload(store, &parsed)?;
-    let record = decode_record(&payload)?;
-    Ok(ParsedIndexCell { record, payload })
+
+    let extracted = with_raw_page(store, page_no, |raw| {
+        if !raw.kind().is_index() {
+            return Err(Error::Corrupt);
+        }
+        let parsed = raw.parse_cell_at(idx)?;
+        let (total_payload_len, inline_payload, overflow_page) = match parsed {
+            ParsedCell::InteriorIndex {
+                total_payload_len,
+                inline_payload,
+                overflow_page,
+                ..
+            }
+            | ParsedCell::LeafIndex {
+                total_payload_len,
+                inline_payload,
+                overflow_page,
+                ..
+            } => (total_payload_len, inline_payload, overflow_page),
+            _ => return Err(Error::Corrupt),
+        };
+        match overflow_page {
+            None => {
+                let record = decode_record(inline_payload)?;
+                Ok(Extracted::Inline(record, inline_payload.to_vec()))
+            }
+            Some(ov) => Ok(Extracted::Overflow {
+                total_payload_len,
+                inline: inline_payload.to_vec(),
+                overflow_page: ov,
+            }),
+        }
+    })?;
+
+    match extracted {
+        Extracted::Inline(record, payload) => Ok(ParsedIndexCell { record, payload }),
+        Extracted::Overflow {
+            total_payload_len,
+            inline,
+            overflow_page,
+        } => {
+            let synth = ParsedCell::LeafIndex {
+                total_payload_len,
+                inline_payload: &inline,
+                overflow_page: Some(overflow_page),
+                byte_len: 0,
+            };
+            let (payload, _ov) = materialize_cell_payload(store, &synth)?;
+            let record = decode_record(&payload)?;
+            Ok(ParsedIndexCell { record, payload })
+        }
+    }
 }
 
 /// Point lookup in a SQLite3 Table B+Tree (`0x05`/`0x0D`) by signed `rowid`.
@@ -154,9 +233,20 @@ pub fn lookup_table<S: BTreePageStore>(
     target_rowid: i64,
 ) -> Result<Option<Vec<u8>>, Error> {
     let page_count = store.page_count();
-    let usable_size = store_usable_size(store)?;
+    let _usable = store_usable_size(store)?;
     let mut cur = root.get();
     let mut fuel = page_count as usize;
+
+    enum Step {
+        Descend(u32),
+        NotFound,
+        FoundInline(Vec<u8>),
+        FoundOverflow {
+            total_payload_len: u64,
+            inline: Vec<u8>,
+            overflow_page: u32,
+        },
+    }
 
     loop {
         if fuel == 0 {
@@ -164,44 +254,61 @@ pub fn lookup_table<S: BTreePageStore>(
         }
         fuel -= 1;
 
-        let page = load_slotted_page(store, cur)?;
-        if !page.kind.is_table() {
-            return Err(Error::Corrupt);
-        }
-
-        if page.kind.is_interior() {
-            let mut lo = 0usize;
-            let mut hi = page.cells.len();
-            while lo < hi {
-                let mid = lo + (hi - lo) / 2;
-                let (_child, key) = interior_table_cell(&page, usable_size, mid)?;
-                if compare_rowid(target_rowid, key) != Ordering::Greater {
-                    hi = mid;
+        let step = with_raw_page(store, cur, |raw| {
+            if !raw.kind().is_table() {
+                return Err(Error::Corrupt);
+            }
+            if raw.kind().is_interior() {
+                let lo = raw.binary_search_interior_table(target_rowid)?;
+                let next = if lo < raw.cell_count() {
+                    raw.interior_table_cell(lo)?.0
                 } else {
-                    lo = mid + 1;
-                }
-            }
-            cur = if lo < page.cells.len() {
-                interior_table_cell(&page, usable_size, lo)?.0
+                    raw.right_most_child().ok_or(Error::Corrupt)?
+                };
+                Ok(Step::Descend(next))
             } else {
-                page.right_most_child.ok_or(Error::Corrupt)?
-            };
-        } else {
-            let mut lo = 0usize;
-            let mut hi = page.cells.len();
-            while lo < hi {
-                let mid = lo + (hi - lo) / 2;
-                let key = leaf_table_rowid(&page, usable_size, mid)?;
-                match compare_rowid(target_rowid, key) {
-                    Ordering::Equal => {
-                        let (_r, payload) = read_leaf_table_entry(store, &page, usable_size, mid)?;
-                        return Ok(Some(payload));
-                    }
-                    Ordering::Less => hi = mid,
-                    Ordering::Greater => lo = mid + 1,
+                let (mid, found) = raw.binary_search_leaf_table(target_rowid)?;
+                if !found {
+                    return Ok(Step::NotFound);
+                }
+                match raw.parse_cell_at(mid)? {
+                    ParsedCell::LeafTable {
+                        total_payload_len,
+                        inline_payload,
+                        overflow_page,
+                        ..
+                    } => match overflow_page {
+                        None => Ok(Step::FoundInline(inline_payload.to_vec())),
+                        Some(ov) => Ok(Step::FoundOverflow {
+                            total_payload_len,
+                            inline: inline_payload.to_vec(),
+                            overflow_page: ov,
+                        }),
+                    },
+                    _ => Err(Error::Corrupt),
                 }
             }
-            return Ok(None);
+        })?;
+
+        match step {
+            Step::Descend(next) => cur = next,
+            Step::NotFound => return Ok(None),
+            Step::FoundInline(payload) => return Ok(Some(payload)),
+            Step::FoundOverflow {
+                total_payload_len,
+                inline,
+                overflow_page,
+            } => {
+                let payload = finish_raw_payload(
+                    store,
+                    RawPayload::Overflow {
+                        total_payload_len,
+                        inline,
+                        overflow_page,
+                    },
+                )?;
+                return Ok(Some(payload));
+            }
         }
     }
 }
@@ -218,9 +325,23 @@ pub fn lookup_index<S: BTreePageStore, C: Collation>(
     collation: &C,
 ) -> Result<Option<Vec<u8>>, Error> {
     let page_count = store.page_count();
-    let usable_size = store_usable_size(store)?;
+    let _usable = store_usable_size(store)?;
     let mut cur = root.get();
     let mut fuel = page_count as usize;
+
+    enum Step {
+        Found(Vec<u8>),
+        NotFound,
+        Descend(u32),
+        /// Slow path: binary search encountered an overflow index cell at `mid`.
+        NeedOverflowBinarySearch {
+            lo: usize,
+            hi: usize,
+            is_interior: bool,
+            cell_count: usize,
+            right_most_child: Option<u32>,
+        },
+    }
 
     loop {
         if fuel == 0 {
@@ -228,35 +349,76 @@ pub fn lookup_index<S: BTreePageStore, C: Collation>(
         }
         fuel -= 1;
 
-        let page = load_slotted_page(store, cur)?;
-        if !page.kind.is_index() {
-            return Err(Error::Corrupt);
-        }
-
-        let mut lo = 0usize;
-        let mut hi = page.cells.len();
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            let entry = read_index_entry(store, &page, usable_size, mid)?;
-            match compare_record(target_key, &entry.record, collation) {
-                Ordering::Equal => return Ok(Some(entry.payload)),
-                Ordering::Less => hi = mid,
-                Ordering::Greater => lo = mid + 1,
+        let step = with_raw_page(store, cur, |raw| {
+            if !raw.kind().is_index() {
+                return Err(Error::Corrupt);
             }
-        }
-
-        if page.kind.is_interior() {
-            cur = if lo < page.cells.len() {
-                let slot = page.cells.get(lo).ok_or(Error::Corrupt)?;
-                match parse_cell(page.kind, usable_size, &slot.data)? {
-                    ParsedCell::InteriorIndex { left_child, .. } => left_child,
-                    _ => return Err(Error::Corrupt),
+            let cell_count = raw.cell_count();
+            let is_interior = raw.kind().is_interior();
+            let mut lo = 0usize;
+            let mut hi = cell_count;
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                let parsed = raw.parse_cell_at(mid)?;
+                let (_total, inline, ov) = parsed.payload_info().ok_or(Error::Corrupt)?;
+                if ov.is_some() {
+                    return Ok(Step::NeedOverflowBinarySearch {
+                        lo,
+                        hi,
+                        is_interior,
+                        cell_count,
+                        right_most_child: raw.right_most_child(),
+                    });
                 }
+                let record = decode_record(inline)?;
+                match compare_record(target_key, &record, collation) {
+                    Ordering::Equal => return Ok(Step::Found(inline.to_vec())),
+                    Ordering::Less => hi = mid,
+                    Ordering::Greater => lo = mid + 1,
+                }
+            }
+            if is_interior {
+                let next = if lo < cell_count {
+                    raw.interior_index_left_child(lo)?
+                } else {
+                    raw.right_most_child().ok_or(Error::Corrupt)?
+                };
+                Ok(Step::Descend(next))
             } else {
-                page.right_most_child.ok_or(Error::Corrupt)?
-            };
-        } else {
-            return Ok(None);
+                Ok(Step::NotFound)
+            }
+        })?;
+
+        match step {
+            Step::Found(payload) => return Ok(Some(payload)),
+            Step::NotFound => return Ok(None),
+            Step::Descend(next) => cur = next,
+            Step::NeedOverflowBinarySearch {
+                mut lo,
+                mut hi,
+                is_interior,
+                cell_count,
+                right_most_child,
+            } => {
+                while lo < hi {
+                    let mid = lo + (hi - lo) / 2;
+                    let entry = read_index_entry(store, cur, mid)?;
+                    match compare_record(target_key, &entry.record, collation) {
+                        Ordering::Equal => return Ok(Some(entry.payload)),
+                        Ordering::Less => hi = mid,
+                        Ordering::Greater => lo = mid + 1,
+                    }
+                }
+                if is_interior {
+                    cur = if lo < cell_count {
+                        with_raw_page(store, cur, |raw| raw.interior_index_left_child(lo))?
+                    } else {
+                        right_most_child.ok_or(Error::Corrupt)?
+                    };
+                } else {
+                    return Ok(None);
+                }
+            }
         }
     }
 }
@@ -270,10 +432,12 @@ pub fn lookup_index_binary<S: BTreePageStore>(
     lookup_index(store, root, target_key, &BinaryCollation)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct CursorFrame {
     page_no: PageNo,
-    page: SlottedPage,
+    kind: PageKind,
+    cell_count: usize,
+    right_most_child: Option<u32>,
     cell_idx: usize,
 }
 
@@ -352,7 +516,7 @@ impl BTreeCursor {
         if self.kind != TreeKind::Table {
             return Err(Error::Corrupt);
         }
-        let usable_size = store_usable_size(store)?;
+        let _usable = store_usable_size(store)?;
         self.stack.clear();
         self.exhausted = true;
 
@@ -361,63 +525,76 @@ impl BTreeCursor {
             if self.stack.len() >= self.max_depth {
                 return Err(Error::Corrupt);
             }
-            let page = load_slotted_page(store, cur)?;
-            if !page.kind.is_table() {
-                return Err(Error::Corrupt);
-            }
-
-            if page.kind.is_interior() {
-                let mut lo = 0usize;
-                let mut hi = page.cells.len();
-                while lo < hi {
-                    let mid = lo + (hi - lo) / 2;
-                    let (_child, key) = interior_table_cell(&page, usable_size, mid)?;
-                    if rowid_satisfies_lower(key, lower) {
-                        hi = mid;
-                    } else {
-                        lo = mid + 1;
-                    }
+            let (frame, next_child) = with_raw_page(store, cur, |raw| {
+                if !raw.kind().is_table() {
+                    return Err(Error::Corrupt);
                 }
-                let next_child = if lo < page.cells.len() {
-                    interior_table_cell(&page, usable_size, lo)?.0
+                let cell_count = raw.cell_count();
+                if raw.kind().is_interior() {
+                    let mut lo = 0usize;
+                    let mut hi = cell_count;
+                    while lo < hi {
+                        let mid = lo + (hi - lo) / 2;
+                        let (_child, key) = raw.interior_table_cell(mid)?;
+                        if rowid_satisfies_lower(key, lower) {
+                            hi = mid;
+                        } else {
+                            lo = mid + 1;
+                        }
+                    }
+                    let next = if lo < cell_count {
+                        raw.interior_table_cell(lo)?.0
+                    } else {
+                        raw.right_most_child().ok_or(Error::Corrupt)?
+                    };
+                    Ok((
+                        CursorFrame {
+                            page_no: page_id(cur)?,
+                            kind: raw.kind(),
+                            cell_count,
+                            right_most_child: raw.right_most_child(),
+                            cell_idx: lo,
+                        },
+                        Some(next),
+                    ))
                 } else {
-                    page.right_most_child.ok_or(Error::Corrupt)?
-                };
-                self.stack.push(CursorFrame {
-                    page_no: page_id(cur)?,
-                    page,
-                    cell_idx: lo,
-                });
-                cur = next_child;
-            } else {
-                let mut lo = 0usize;
-                let mut hi = page.cells.len();
-                while lo < hi {
-                    let mid = lo + (hi - lo) / 2;
-                    let key = leaf_table_rowid(&page, usable_size, mid)?;
-                    if rowid_satisfies_lower(key, lower) {
-                        hi = mid;
-                    } else {
-                        lo = mid + 1;
+                    let mut lo = 0usize;
+                    let mut hi = cell_count;
+                    while lo < hi {
+                        let mid = lo + (hi - lo) / 2;
+                        let key = raw.leaf_table_rowid(mid)?;
+                        if rowid_satisfies_lower(key, lower) {
+                            hi = mid;
+                        } else {
+                            lo = mid + 1;
+                        }
                     }
+                    Ok((
+                        CursorFrame {
+                            page_no: page_id(cur)?,
+                            kind: raw.kind(),
+                            cell_count,
+                            right_most_child: None,
+                            cell_idx: lo,
+                        },
+                        None,
+                    ))
                 }
-                if lo < page.cells.len() {
-                    self.stack.push(CursorFrame {
-                        page_no: page_id(cur)?,
-                        page,
-                        cell_idx: lo,
-                    });
+            })?;
+
+            if let Some(next) = next_child {
+                self.stack.push(frame);
+                cur = next;
+            } else {
+                let positioned = frame.cell_idx < frame.cell_count;
+                self.stack.push(frame);
+                if positioned {
                     self.exhausted = false;
                     return Ok(true);
                 }
                 // All keys on this leaf are < lower (possible if separator > max leaf key);
                 // advance to the next non-empty leaf in order.
-                self.stack.push(CursorFrame {
-                    page_no: page_id(cur)?,
-                    page,
-                    cell_idx: lo,
-                });
-                self.advance_table_leaf(store, usable_size)?;
+                self.advance_table_leaf(store)?;
                 return Ok(!self.is_exhausted());
             }
         }
@@ -434,27 +611,23 @@ impl BTreeCursor {
         if self.is_exhausted() {
             return Ok(None);
         }
-        let usable_size = store_usable_size(store)?;
-        let entry = {
+        let (page_no, cell_idx) = {
             let top = self.stack.last().ok_or(Error::Corrupt)?;
-            if !top.page.kind.is_leaf() || top.cell_idx >= top.page.cells.len() {
+            if !top.kind.is_leaf() || top.cell_idx >= top.cell_count {
                 return Err(Error::Corrupt);
             }
-            read_leaf_table_entry(store, &top.page, usable_size, top.cell_idx)?
+            (top.page_no.get(), top.cell_idx)
         };
-        self.advance_table_leaf(store, usable_size)?;
+        let entry = read_leaf_table_entry(store, page_no, cell_idx)?;
+        self.advance_table_leaf(store)?;
         Ok(Some(entry))
     }
 
     /// Advances a Table cursor from its current leaf position to the next leaf entry.
-    fn advance_table_leaf<S: BTreePageStore>(
-        &mut self,
-        store: &mut S,
-        usable_size: usize,
-    ) -> Result<(), Error> {
+    fn advance_table_leaf<S: BTreePageStore>(&mut self, store: &mut S) -> Result<(), Error> {
         // Fast path: advance within the current leaf page.
         if let Some(top) = self.stack.last_mut() {
-            if top.page.kind.is_leaf() && top.cell_idx + 1 < top.page.cells.len() {
+            if top.kind.is_leaf() && top.cell_idx + 1 < top.cell_count {
                 top.cell_idx += 1;
                 self.exhausted = false;
                 return Ok(());
@@ -462,10 +635,18 @@ impl BTreeCursor {
         }
 
         // Pop the finished leaf and climb up until an interior frame has a next child.
+        self.advance_to_next_table_leaf(store)
+    }
+
+    /// Pops the current leaf and positions the cursor at cell 0 of the next non-empty leaf.
+    fn advance_to_next_table_leaf<S: BTreePageStore>(
+        &mut self,
+        store: &mut S,
+    ) -> Result<(), Error> {
         loop {
             self.stack.pop();
             while let Some(parent) = self.stack.last() {
-                if parent.cell_idx < parent.page.cells.len() {
+                if parent.cell_idx < parent.cell_count {
                     break;
                 }
                 self.stack.pop();
@@ -478,10 +659,12 @@ impl BTreeCursor {
                 }
                 Some(parent) => {
                     parent.cell_idx += 1;
-                    if parent.cell_idx < parent.page.cells.len() {
-                        interior_table_cell(&parent.page, usable_size, parent.cell_idx)?.0
+                    if parent.cell_idx < parent.cell_count {
+                        let pno = parent.page_no.get();
+                        let idx = parent.cell_idx;
+                        with_raw_page(store, pno, |raw| Ok(raw.interior_table_cell(idx)?.0))?
                     } else {
-                        parent.page.right_most_child.ok_or(Error::Corrupt)?
+                        parent.right_most_child.ok_or(Error::Corrupt)?
                     }
                 }
             };
@@ -492,30 +675,46 @@ impl BTreeCursor {
                 if self.stack.len() >= self.max_depth {
                     return Err(Error::Corrupt);
                 }
-                let page = load_slotted_page(store, cur)?;
-                if !page.kind.is_table() {
-                    return Err(Error::Corrupt);
-                }
-                if page.kind.is_interior() {
-                    let child = if !page.cells.is_empty() {
-                        interior_table_cell(&page, usable_size, 0)?.0
+                let (frame, next_opt) = with_raw_page(store, cur, |raw| {
+                    if !raw.kind().is_table() {
+                        return Err(Error::Corrupt);
+                    }
+                    let cell_count = raw.cell_count();
+                    if raw.kind().is_interior() {
+                        let child = if cell_count > 0 {
+                            raw.interior_table_cell(0)?.0
+                        } else {
+                            raw.right_most_child().ok_or(Error::Corrupt)?
+                        };
+                        Ok((
+                            CursorFrame {
+                                page_no: page_id(cur)?,
+                                kind: raw.kind(),
+                                cell_count,
+                                right_most_child: raw.right_most_child(),
+                                cell_idx: 0,
+                            },
+                            Some(child),
+                        ))
                     } else {
-                        page.right_most_child.ok_or(Error::Corrupt)?
-                    };
-                    self.stack.push(CursorFrame {
-                        page_no: page_id(cur)?,
-                        page,
-                        cell_idx: 0,
-                    });
+                        Ok((
+                            CursorFrame {
+                                page_no: page_id(cur)?,
+                                kind: raw.kind(),
+                                cell_count,
+                                right_most_child: None,
+                                cell_idx: 0,
+                            },
+                            None,
+                        ))
+                    }
+                })?;
+
+                self.stack.push(frame);
+                if let Some(child) = next_opt {
                     cur = child;
                 } else {
-                    let has_cells = !page.cells.is_empty();
-                    self.stack.push(CursorFrame {
-                        page_no: page_id(cur)?,
-                        page,
-                        cell_idx: 0,
-                    });
-                    if has_cells {
+                    if frame.cell_count > 0 {
                         self.exhausted = false;
                         return Ok(());
                     }
@@ -537,62 +736,135 @@ impl BTreeCursor {
         if self.kind != TreeKind::Index {
             return Err(Error::Corrupt);
         }
-        let usable_size = store_usable_size(store)?;
+        let _usable = store_usable_size(store)?;
         self.stack.clear();
         self.exhausted = true;
+
+        enum SeekPage {
+            Done {
+                frame: CursorFrame,
+                next_child: Option<u32>,
+            },
+            NeedOverflow {
+                lo: usize,
+                hi: usize,
+                kind: PageKind,
+                cell_count: usize,
+                right_most_child: Option<u32>,
+            },
+        }
 
         let mut cur = self.root.get();
         loop {
             if self.stack.len() >= self.max_depth {
                 return Err(Error::Corrupt);
             }
-            let page = load_slotted_page(store, cur)?;
-            if !page.kind.is_index() {
-                return Err(Error::Corrupt);
-            }
 
-            let mut lo = 0usize;
-            let mut hi = page.cells.len();
-            while lo < hi {
-                let mid = lo + (hi - lo) / 2;
-                let entry = read_index_entry(store, &page, usable_size, mid)?;
-                if record_satisfies_lower(&entry.record, lower, collation) {
-                    hi = mid;
-                } else {
-                    lo = mid + 1;
+            let step = with_raw_page(store, cur, |raw| {
+                if !raw.kind().is_index() {
+                    return Err(Error::Corrupt);
                 }
-            }
-
-            if page.kind.is_interior() {
-                let next_child = if lo < page.cells.len() {
-                    let slot = page.cells.get(lo).ok_or(Error::Corrupt)?;
-                    match parse_cell(page.kind, usable_size, &slot.data)? {
-                        ParsedCell::InteriorIndex { left_child, .. } => left_child,
-                        _ => return Err(Error::Corrupt),
+                let kind = raw.kind();
+                let cell_count = raw.cell_count();
+                let right_most_child = raw.right_most_child();
+                let mut lo = 0usize;
+                let mut hi = cell_count;
+                while lo < hi {
+                    let mid = lo + (hi - lo) / 2;
+                    let parsed = raw.parse_cell_at(mid)?;
+                    let (_total, inline, ov) = parsed.payload_info().ok_or(Error::Corrupt)?;
+                    if ov.is_some() {
+                        return Ok(SeekPage::NeedOverflow {
+                            lo,
+                            hi,
+                            kind,
+                            cell_count,
+                            right_most_child,
+                        });
                     }
+                    let record = decode_record(inline)?;
+                    if record_satisfies_lower(&record, lower, collation) {
+                        hi = mid;
+                    } else {
+                        lo = mid + 1;
+                    }
+                }
+                let next_child = if kind.is_interior() {
+                    let next = if lo < cell_count {
+                        raw.interior_index_left_child(lo)?
+                    } else {
+                        right_most_child.ok_or(Error::Corrupt)?
+                    };
+                    Some(next)
                 } else {
-                    page.right_most_child.ok_or(Error::Corrupt)?
+                    None
                 };
-                self.stack.push(CursorFrame {
-                    page_no: page_id(cur)?,
-                    page,
-                    cell_idx: lo,
-                });
-                cur = next_child;
-            } else {
-                if lo < page.cells.len() {
-                    self.stack.push(CursorFrame {
+                Ok(SeekPage::Done {
+                    frame: CursorFrame {
                         page_no: page_id(cur)?,
-                        page,
+                        kind,
+                        cell_count,
+                        right_most_child,
                         cell_idx: lo,
-                    });
+                    },
+                    next_child,
+                })
+            })?;
+
+            let (frame, next_child) = match step {
+                SeekPage::Done { frame, next_child } => (frame, next_child),
+                SeekPage::NeedOverflow {
+                    mut lo,
+                    mut hi,
+                    kind,
+                    cell_count,
+                    right_most_child,
+                } => {
+                    while lo < hi {
+                        let mid = lo + (hi - lo) / 2;
+                        let entry = read_index_entry(store, cur, mid)?;
+                        if record_satisfies_lower(&entry.record, lower, collation) {
+                            hi = mid;
+                        } else {
+                            lo = mid + 1;
+                        }
+                    }
+                    let next_child = if kind.is_interior() {
+                        let next = if lo < cell_count {
+                            with_raw_page(store, cur, |raw| raw.interior_index_left_child(lo))?
+                        } else {
+                            right_most_child.ok_or(Error::Corrupt)?
+                        };
+                        Some(next)
+                    } else {
+                        None
+                    };
+                    (
+                        CursorFrame {
+                            page_no: page_id(cur)?,
+                            kind,
+                            cell_count,
+                            right_most_child,
+                            cell_idx: lo,
+                        },
+                        next_child,
+                    )
+                }
+            };
+
+            if let Some(next) = next_child {
+                self.stack.push(frame);
+                cur = next;
+            } else {
+                if frame.cell_idx < frame.cell_count {
+                    self.stack.push(frame);
                     self.exhausted = false;
                     return Ok(true);
                 }
                 // No matching entry in this leaf; pop up to the first ancestor interior
-                // frame with `cell_idx < cells.len()`, which is the exact next in-order entry.
+                // frame with `cell_idx < cell_count`, which is the exact next in-order entry.
                 while let Some(parent) = self.stack.last() {
-                    if parent.cell_idx < parent.page.cells.len() {
+                    if parent.cell_idx < parent.cell_count {
                         self.exhausted = false;
                         return Ok(true);
                     }
@@ -616,28 +888,26 @@ impl BTreeCursor {
         if self.is_exhausted() {
             return Ok(None);
         }
-        let usable_size = store_usable_size(store)?;
-        let (rec, payload, is_leaf) = {
+        let (page_no, cell_idx, is_leaf) = {
             let top = self.stack.last().ok_or(Error::Corrupt)?;
-            if top.cell_idx >= top.page.cells.len() {
+            if top.cell_idx >= top.cell_count {
                 return Err(Error::Corrupt);
             }
-            let entry = read_index_entry(store, &top.page, usable_size, top.cell_idx)?;
-            (entry.record, entry.payload, top.page.kind.is_leaf())
+            (top.page_no.get(), top.cell_idx, top.kind.is_leaf())
         };
-        self.advance_index(store, usable_size, is_leaf)?;
-        Ok(Some((rec, payload)))
+        let entry = read_index_entry(store, page_no, cell_idx)?;
+        self.advance_index(store, is_leaf)?;
+        Ok(Some((entry.record, entry.payload)))
     }
 
     fn advance_index<S: BTreePageStore>(
         &mut self,
         store: &mut S,
-        usable_size: usize,
         was_leaf: bool,
     ) -> Result<(), Error> {
         if was_leaf {
             if let Some(top) = self.stack.last_mut() {
-                if top.cell_idx + 1 < top.page.cells.len() {
+                if top.cell_idx + 1 < top.cell_count {
                     top.cell_idx += 1;
                     self.exhausted = false;
                     return Ok(());
@@ -646,7 +916,7 @@ impl BTreeCursor {
             // Leaf exhausted: pop leaf and climb to the nearest ancestor interior entry.
             self.stack.pop();
             while let Some(parent) = self.stack.last() {
-                if parent.cell_idx < parent.page.cells.len() {
+                if parent.cell_idx < parent.cell_count {
                     self.exhausted = false;
                     return Ok(());
                 }
@@ -661,14 +931,12 @@ impl BTreeCursor {
         let next_child = {
             let top = self.stack.last_mut().ok_or(Error::Corrupt)?;
             top.cell_idx += 1;
-            if top.cell_idx < top.page.cells.len() {
-                let slot = top.page.cells.get(top.cell_idx).ok_or(Error::Corrupt)?;
-                match parse_cell(top.page.kind, usable_size, &slot.data)? {
-                    ParsedCell::InteriorIndex { left_child, .. } => left_child,
-                    _ => return Err(Error::Corrupt),
-                }
+            if top.cell_idx < top.cell_count {
+                let pno = top.page_no.get();
+                let idx = top.cell_idx;
+                with_raw_page(store, pno, |raw| raw.interior_index_left_child(idx))?
             } else {
-                top.page.right_most_child.ok_or(Error::Corrupt)?
+                top.right_most_child.ok_or(Error::Corrupt)?
             }
         };
 
@@ -677,38 +945,53 @@ impl BTreeCursor {
             if self.stack.len() >= self.max_depth {
                 return Err(Error::Corrupt);
             }
-            let page = load_slotted_page(store, cur)?;
-            if !page.kind.is_index() {
-                return Err(Error::Corrupt);
-            }
-            if page.kind.is_interior() {
-                let child = if !page.cells.is_empty() {
-                    match parse_cell(page.kind, usable_size, &page.cells[0].data)? {
-                        ParsedCell::InteriorIndex { left_child, .. } => left_child,
-                        _ => return Err(Error::Corrupt),
-                    }
+            let (frame, next_opt) = with_raw_page(store, cur, |raw| {
+                if !raw.kind().is_index() {
+                    return Err(Error::Corrupt);
+                }
+                let cell_count = raw.cell_count();
+                if raw.kind().is_interior() {
+                    let child = if cell_count > 0 {
+                        raw.interior_index_left_child(0)?
+                    } else {
+                        raw.right_most_child().ok_or(Error::Corrupt)?
+                    };
+                    Ok((
+                        CursorFrame {
+                            page_no: page_id(cur)?,
+                            kind: raw.kind(),
+                            cell_count,
+                            right_most_child: raw.right_most_child(),
+                            cell_idx: 0,
+                        },
+                        Some(child),
+                    ))
                 } else {
-                    page.right_most_child.ok_or(Error::Corrupt)?
-                };
-                self.stack.push(CursorFrame {
-                    page_no: page_id(cur)?,
-                    page,
-                    cell_idx: 0,
-                });
+                    Ok((
+                        CursorFrame {
+                            page_no: page_id(cur)?,
+                            kind: raw.kind(),
+                            cell_count,
+                            right_most_child: None,
+                            cell_idx: 0,
+                        },
+                        None,
+                    ))
+                }
+            })?;
+
+            if let Some(child) = next_opt {
+                self.stack.push(frame);
                 cur = child;
             } else {
-                if !page.cells.is_empty() {
-                    self.stack.push(CursorFrame {
-                        page_no: page_id(cur)?,
-                        page,
-                        cell_idx: 0,
-                    });
+                if frame.cell_count > 0 {
+                    self.stack.push(frame);
                     self.exhausted = false;
                     return Ok(());
                 }
                 // Empty leaf: climb back up to next ancestor interior entry.
                 while let Some(parent) = self.stack.last() {
-                    if parent.cell_idx < parent.page.cells.len() {
+                    if parent.cell_idx < parent.cell_count {
                         self.exhausted = false;
                         return Ok(());
                     }
@@ -735,11 +1018,97 @@ pub fn scan_table<S: BTreePageStore>(
     if !cursor.seek_table(store, lower)? {
         return Ok(out);
     }
-    while let Some((rowid, payload)) = cursor.next_table(store)? {
-        if !rowid_satisfies_upper(rowid, upper) {
-            break;
+
+    enum LeafBatch {
+        ReachedUpper,
+        ExhaustedLeaf,
+        OverflowCell {
+            idx: usize,
+            rowid: i64,
+            total_payload_len: u64,
+            inline: Vec<u8>,
+            overflow_page: u32,
+        },
+    }
+
+    while !cursor.is_exhausted() {
+        let (page_no, start_idx, cell_count) = {
+            let top = cursor.stack.last().ok_or(Error::Corrupt)?;
+            if !top.kind.is_leaf() || top.cell_idx >= top.cell_count {
+                return Err(Error::Corrupt);
+            }
+            (top.page_no.get(), top.cell_idx, top.cell_count)
+        };
+
+        let batch = with_raw_page(store, page_no, |raw| {
+            if raw.kind() != PageKind::LeafTable {
+                return Err(Error::Corrupt);
+            }
+            let mut idx = start_idx;
+            while idx < cell_count {
+                match raw.parse_cell_at(idx)? {
+                    ParsedCell::LeafTable {
+                        total_payload_len,
+                        rowid,
+                        inline_payload,
+                        overflow_page,
+                        ..
+                    } => {
+                        if !rowid_satisfies_upper(rowid, upper) {
+                            return Ok(LeafBatch::ReachedUpper);
+                        }
+                        match overflow_page {
+                            None => {
+                                out.push((rowid, inline_payload.to_vec()));
+                                idx += 1;
+                            }
+                            Some(ov) => {
+                                return Ok(LeafBatch::OverflowCell {
+                                    idx,
+                                    rowid,
+                                    total_payload_len,
+                                    inline: inline_payload.to_vec(),
+                                    overflow_page: ov,
+                                });
+                            }
+                        }
+                    }
+                    _ => return Err(Error::Corrupt),
+                }
+            }
+            Ok(LeafBatch::ExhaustedLeaf)
+        })?;
+
+        match batch {
+            LeafBatch::ReachedUpper => break,
+            LeafBatch::ExhaustedLeaf => {
+                cursor.advance_to_next_table_leaf(store)?;
+            }
+            LeafBatch::OverflowCell {
+                idx,
+                rowid,
+                total_payload_len,
+                inline,
+                overflow_page,
+            } => {
+                let payload = finish_raw_payload(
+                    store,
+                    RawPayload::Overflow {
+                        total_payload_len,
+                        inline,
+                        overflow_page,
+                    },
+                )?;
+                out.push((rowid, payload));
+                if idx + 1 < cell_count {
+                    if let Some(top) = cursor.stack.last_mut() {
+                        top.cell_idx = idx + 1;
+                    }
+                } else {
+                    cursor.advance_to_next_table_leaf(store)?;
+                }
+            }
         }
-        out.push((rowid, payload));
     }
     Ok(out)
 }
