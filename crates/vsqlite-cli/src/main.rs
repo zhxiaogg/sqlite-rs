@@ -9,9 +9,10 @@ use std::process::ExitCode;
 
 use vsqlite_core::vfs::DiskFile;
 use vsqlite_core::{
-    decode_header, decode_varint, decode_wal_frame_header, decode_wal_header, encode_varint,
-    recover_wal_file, verify_wal_frame_checksum, CheckpointMode, DatabaseHeader, PageNo, Pager,
-    PagerError, WalChecksumEndian, SQLITE_HEADER_SIZE, WAL_FRAME_HEADER_SIZE, WAL_HEADER_SIZE,
+    decode_header, decode_record, decode_varint, decode_wal_frame_header, decode_wal_header,
+    encode_varint, recover_wal_file, verify_wal_frame_checksum, CheckpointMode, DatabaseHeader,
+    PageNo, Pager, PagerError, RecordValue, WalChecksumEndian, SQLITE_HEADER_SIZE,
+    WAL_FRAME_HEADER_SIZE, WAL_HEADER_SIZE,
 };
 use vsqlite_vfs::PosixFile;
 
@@ -49,6 +50,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "checkpoint" => cmd_checkpoint(&args[1..]),
         "page" => cmd_page(&args[1..]),
         "varint" => cmd_varint(&args[1..]),
+        "record" => cmd_record(&args[1..]),
         other => Err(format!(
             "unknown command '{other}' (run 'vsqlite --help' for usage)"
         )),
@@ -67,6 +69,7 @@ USAGE:
     vsqlite page <path.db> <page_no> [--hex] [--bytes N]
     vsqlite varint encode <u64>
     vsqlite varint decode <hex>
+    vsqlite record decode <hex>
     vsqlite --help | --version
 
 COMMANDS:
@@ -98,13 +101,18 @@ COMMANDS:
     varint decode <hex>
         Decode a SQLite3 varint from hex bytes (spaces, ':', '-', or '0x' ok).
 
+    record decode <hex>
+        Decode a complete SQLite3 record payload from hex bytes using the
+        verified decode_record codec and print each column type and value.
+
 EXAMPLES:
     vsqlite inspect sample.db
     vsqlite recover sample.db
     vsqlite checkpoint sample.db --mode full
     vsqlite page sample.db 1 --bytes 256
     vsqlite varint encode 300
-    vsqlite varint decode \"82 2c\""
+    vsqlite varint decode \"82 2c\"
+    vsqlite record decode \"04 01 17 09 2a 68 65 6c 6c 6f\""
     );
 }
 
@@ -696,6 +704,59 @@ fn cmd_varint(args: &[String]) -> Result<(), String> {
             "unknown varint subcommand '{other}' (expected 'encode' or 'decode')"
         )),
     }
+}
+
+fn cmd_record(args: &[String]) -> Result<(), String> {
+    let Some(sub) = args.first().map(String::as_str) else {
+        return Err("usage: vsqlite record decode <hex>".to_string());
+    };
+    match sub {
+        "decode" => {
+            if args.len() != 2 {
+                return Err("usage: vsqlite record decode <hex>".to_string());
+            }
+            let bytes = parse_hex(&args[1])?;
+            let values = decode_record(&bytes)
+                .map_err(|e| format!("failed to decode record: {e:?}"))?;
+            println!("columns: {}", values.len());
+            for (idx, val) in values.iter().enumerate() {
+                match val {
+                    RecordValue::Null => println!("  [{idx}] NULL"),
+                    RecordValue::Integer(v) => println!("  [{idx}] INTEGER {v}"),
+                    RecordValue::Real(bits) => {
+                        println!("  [{idx}] REAL {} (0x{bits:016x})", f64::from_bits(*bits));
+                    }
+                    RecordValue::Blob(data) => {
+                        println!(
+                            "  [{idx}] BLOB ({} bytes): {}",
+                            data.len(),
+                            format_hex(data)
+                        );
+                    }
+                    RecordValue::Text(data) => match std::str::from_utf8(data) {
+                        Ok(s) => println!("  [{idx}] TEXT ({} bytes): \"{s}\"", data.len()),
+                        Err(_) => println!(
+                            "  [{idx}] TEXT ({} bytes, non-utf8): {}",
+                            data.len(),
+                            format_hex(data)
+                        ),
+                    },
+                }
+            }
+            Ok(())
+        }
+        other => Err(format!(
+            "unknown record subcommand '{other}' (expected 'decode')"
+        )),
+    }
+}
+
+fn format_hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn parse_hex(input: &str) -> Result<Vec<u8>, String> {

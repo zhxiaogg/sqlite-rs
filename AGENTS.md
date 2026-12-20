@@ -37,6 +37,14 @@ Changes to the following paths **must be explicitly authored or line-by-line app
    - `@[extern ...]`
 2. **Spec/Proof separation:** `proofs/` imports `specs/` and proves the stated theorems. Do not duplicate or redefine weaker copies of spec types inside `proofs/` to circumvent a theorem.
 3. **Kernel-checked proofs only:** All theorems must build cleanly with `lake build` under the pinned `lean-toolchain`. After the build, `ci/check_axioms.lean` audits every declaration in `VSqlite.Proofs.*` and `VSqlite.Specs.*`, including its transitive dependencies. The only permitted axioms are `propext`, `Classical.choice`, and `Quot.sound`; `Lean.ofReduceBool`, `Lean.trustCompiler`, `sorryAx`, custom/native axioms, and every other non-standard dependency must fail the audit. The declaration and violation counts are included in the Verification Receipt.
+4. **Modular Lean 4 file size:** Keep `.lean` files focused and modular — target **≤ 400–500 lines / ≤ 25 KB per file**. Split large specs or proof modules along logical boundaries so incremental `lake build` and bounded human review remain fast and manageable.
+
+### Local Worktree Hygiene (Low-Disk & Fast Iteration)
+- Share Rust build artifacts across worktrees by exporting `CARGO_TARGET_DIR=/Users/xiaoguang/work/repo/personal/sqlite-rs/target` for all `cargo` commands.
+- When creating a git worktree on APFS (macOS), clone the Lean cache using copy-on-write instead of rebuilding from scratch:
+  ```bash
+  cp -cR /Users/xiaoguang/work/repo/personal/sqlite-rs/.lake <worktree>/.lake
+  ```
 
 ---
 
