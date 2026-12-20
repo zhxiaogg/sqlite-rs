@@ -203,6 +203,8 @@ impl Affinity {
                 Value::Real(r) => {
                     if is_ieee_nan(r.to_bits()) {
                         Value::Null
+                    } else if r.fract() == 0.0 && r.is_finite() && r.abs() < 1e15 {
+                        Value::Text(format!("{r:.1}"))
                     } else {
                         Value::Text(format!("{r}"))
                     }

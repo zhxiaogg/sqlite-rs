@@ -1,0 +1,934 @@
+# Aggregates, GROUP BY, HAVING, empty/all-NULL groups, JOIN+GROUP BY
+#
+
+# Empty table aggregates
+
+statement ok
+CREATE TABLE empty_t (id INTEGER, grp TEXT, val INTEGER)
+
+query IIIIIII nosort
+SELECT COUNT(*), COUNT(val), COUNT(DISTINCT val), SUM(val), TOTAL(val), AVG(val), MIN(val) FROM empty_t
+
+query TT nosort
+SELECT MAX(val), GROUP_CONCAT(grp) FROM empty_t
+
+query TT nosort
+SELECT GROUP_CONCAT(grp, ';'), MIN(grp) FROM empty_t
+
+query TI rowsort
+SELECT grp, COUNT(*) FROM empty_t GROUP BY grp
+
+query TI rowsort
+SELECT grp, SUM(val) FROM empty_t GROUP BY grp HAVING COUNT(*) > 0
+
+# All-NULL table aggregates
+
+statement ok
+CREATE TABLE all_null (id INTEGER, grp TEXT, val INTEGER)
+
+statement ok
+INSERT INTO all_null VALUES (1, NULL, NULL)
+
+statement ok
+INSERT INTO all_null VALUES (2, NULL, NULL)
+
+statement ok
+INSERT INTO all_null VALUES (3, NULL, NULL)
+
+statement ok
+INSERT INTO all_null VALUES (4, NULL, NULL)
+
+query IIIR nosort
+SELECT COUNT(*), COUNT(val), COUNT(DISTINCT val), TOTAL(val) FROM all_null
+
+query TTTT nosort
+SELECT SUM(val), AVG(val), MIN(val), MAX(val) FROM all_null
+
+query TT nosort
+SELECT GROUP_CONCAT(grp), GROUP_CONCAT(val, '|') FROM all_null
+
+query TI nosort
+SELECT grp, COUNT(*) FROM all_null GROUP BY grp
+
+query TT nosort
+SELECT grp, SUM(val) FROM all_null GROUP BY grp
+
+# Main sales dataset
+
+statement ok
+CREATE TABLE sales (id INTEGER PRIMARY KEY, region TEXT, cat TEXT, rep TEXT, qty INTEGER, price INTEGER, tag TEXT)
+
+statement ok
+INSERT INTO sales VALUES (1, 'east', 'book', 'alice', 3, 10, 'promo')
+
+statement ok
+INSERT INTO sales VALUES (2, 'east', 'book', 'bob', 2, 10, 'promo')
+
+statement ok
+INSERT INTO sales VALUES (3, 'east', 'pen', 'alice', 10, 2, 'std')
+
+statement ok
+INSERT INTO sales VALUES (4, 'east', 'pen', 'bob', NULL, 2, 'std')
+
+statement ok
+INSERT INTO sales VALUES (5, 'west', 'book', 'carol', 5, 12, 'promo')
+
+statement ok
+INSERT INTO sales VALUES (6, 'west', 'book', 'carol', 5, 12, 'promo')
+
+statement ok
+INSERT INTO sales VALUES (7, 'west', 'pen', 'dave', 8, 3, 'std')
+
+statement ok
+INSERT INTO sales VALUES (8, 'west', 'bag', 'dave', 1, 50, NULL)
+
+statement ok
+INSERT INTO sales VALUES (9, 'north', 'book', 'eve', 4, 15, 'vip')
+
+statement ok
+INSERT INTO sales VALUES (10, 'north', 'bag', 'eve', 2, 40, 'vip')
+
+statement ok
+INSERT INTO sales VALUES (11, NULL, 'book', 'frank', 6, 10, 'std')
+
+statement ok
+INSERT INTO sales VALUES (12, NULL, 'pen', 'frank', NULL, NULL, NULL)
+
+statement ok
+INSERT INTO sales VALUES (13, 'east', 'bag', 'alice', 2, 45, 'vip')
+
+statement ok
+INSERT INTO sales VALUES (14, 'south', 'pen', 'grace', 0, 5, 'std')
+
+statement ok
+INSERT INTO sales VALUES (15, 'south', 'pen', 'grace', 4, 5, 'std')
+
+statement ok
+INSERT INTO sales VALUES (16, 'west', 'bag', 'carol', 3, 50, 'promo')
+
+statement ok
+INSERT INTO sales VALUES (17, 'north', 'pen', 'eve', 7, 2, 'std')
+
+statement ok
+INSERT INTO sales VALUES (18, 'east', 'book', 'alice', 1, 10, 'promo')
+
+statement ok
+INSERT INTO sales VALUES (19, 'south', 'book', 'grace', NULL, 15, 'std')
+
+statement ok
+INSERT INTO sales VALUES (20, NULL, 'bag', 'frank', 1, 60, 'vip')
+
+# Whole-table aggregate combinations
+
+query II nosort
+SELECT COUNT(qty), COUNT(DISTINCT qty) FROM sales
+
+query II nosort
+SELECT COUNT(price), COUNT(DISTINCT price) FROM sales
+
+query II nosort
+SELECT COUNT(qty * price), COUNT(DISTINCT qty * price) FROM sales
+
+query II nosort
+SELECT COUNT(region), COUNT(DISTINCT region) FROM sales
+
+query II nosort
+SELECT COUNT(cat), COUNT(DISTINCT cat) FROM sales
+
+query II nosort
+SELECT COUNT(tag), COUNT(DISTINCT tag) FROM sales
+
+query IRRRII nosort
+SELECT COUNT(qty), SUM(qty), TOTAL(qty), AVG(qty), MIN(qty), MAX(qty) FROM sales
+
+query IR nosort
+SELECT SUM(DISTINCT qty), AVG(DISTINCT qty) FROM sales
+
+query IRRRII nosort
+SELECT COUNT(price), SUM(price), TOTAL(price), AVG(price), MIN(price), MAX(price) FROM sales
+
+query IR nosort
+SELECT SUM(DISTINCT price), AVG(DISTINCT price) FROM sales
+
+query IRRRII nosort
+SELECT COUNT(qty * price), SUM(qty * price), TOTAL(qty * price), AVG(qty * price), MIN(qty * price), MAX(qty * price) FROM sales
+
+query IR nosort
+SELECT SUM(DISTINCT qty * price), AVG(DISTINCT qty * price) FROM sales
+
+# GROUP_CONCAT on deterministic single-row or identical-value groups
+
+query TT nosort
+SELECT region, GROUP_CONCAT(tag) FROM sales WHERE region = 'north' AND cat = 'book' GROUP BY region
+
+query TT nosort
+SELECT region, GROUP_CONCAT(cat, '|') FROM sales WHERE region = 'south' AND cat = 'pen' GROUP BY region
+
+query TT nosort
+SELECT rep, GROUP_CONCAT(region) FROM sales WHERE rep = 'eve' GROUP BY rep
+
+query TT nosort
+SELECT rep, GROUP_CONCAT(region, '-') FROM sales WHERE rep = 'carol' GROUP BY rep
+
+query TT nosort
+SELECT rep, GROUP_CONCAT(cat, ',') FROM sales WHERE rep = 'grace' AND cat = 'pen' GROUP BY rep
+
+query TT nosort
+SELECT cat, GROUP_CONCAT(tag, '/') FROM sales WHERE tag = 'vip' GROUP BY cat ORDER BY cat
+
+query TT nosort
+SELECT region, GROUP_CONCAT(cat) FROM sales WHERE cat = 'book' GROUP BY region ORDER BY region NULLS FIRST
+
+query TT nosort
+SELECT rep, GROUP_CONCAT(tag, ';') FROM sales WHERE rep = 'alice' AND cat = 'book' GROUP BY rep
+
+query T nosort
+SELECT GROUP_CONCAT(tag) FROM sales WHERE tag = 'promo'
+
+query T nosort
+SELECT GROUP_CONCAT(tag, ':') FROM sales WHERE tag = 'vip'
+
+query T nosort
+SELECT GROUP_CONCAT(region) FROM sales WHERE region = 'east'
+
+query T nosort
+SELECT GROUP_CONCAT(region) FROM sales WHERE region IS NULL
+
+# GROUP BY single column with various aggregates
+
+query TI rowsort
+SELECT region, COUNT(*) FROM sales GROUP BY region
+
+query TII rowsort
+SELECT region, COUNT(qty), COUNT(DISTINCT cat) FROM sales GROUP BY region
+
+query TRR rowsort
+SELECT region, SUM(qty), TOTAL(qty) FROM sales GROUP BY region
+
+query TRII rowsort
+SELECT region, AVG(price), MIN(price), MAX(price) FROM sales GROUP BY region
+
+query TI nosort
+SELECT region, COUNT(*) AS cnt FROM sales GROUP BY region ORDER BY cnt DESC, region ASC NULLS FIRST
+
+query TI nosort
+SELECT region, SUM(qty) AS sq FROM sales GROUP BY region ORDER BY sq DESC NULLS LAST, region ASC NULLS FIRST LIMIT 3
+
+query TI rowsort
+SELECT cat, COUNT(*) FROM sales GROUP BY cat
+
+query TII rowsort
+SELECT cat, COUNT(qty), COUNT(DISTINCT cat) FROM sales GROUP BY cat
+
+query TRR rowsort
+SELECT cat, SUM(qty), TOTAL(qty) FROM sales GROUP BY cat
+
+query TRII rowsort
+SELECT cat, AVG(price), MIN(price), MAX(price) FROM sales GROUP BY cat
+
+query TI nosort
+SELECT cat, COUNT(*) AS cnt FROM sales GROUP BY cat ORDER BY cnt DESC, cat ASC NULLS FIRST
+
+query TI nosort
+SELECT cat, SUM(qty) AS sq FROM sales GROUP BY cat ORDER BY sq DESC NULLS LAST, cat ASC NULLS FIRST LIMIT 3
+
+query TI rowsort
+SELECT rep, COUNT(*) FROM sales GROUP BY rep
+
+query TII rowsort
+SELECT rep, COUNT(qty), COUNT(DISTINCT cat) FROM sales GROUP BY rep
+
+query TRR rowsort
+SELECT rep, SUM(qty), TOTAL(qty) FROM sales GROUP BY rep
+
+query TRII rowsort
+SELECT rep, AVG(price), MIN(price), MAX(price) FROM sales GROUP BY rep
+
+query TI nosort
+SELECT rep, COUNT(*) AS cnt FROM sales GROUP BY rep ORDER BY cnt DESC, rep ASC NULLS FIRST
+
+query TI nosort
+SELECT rep, SUM(qty) AS sq FROM sales GROUP BY rep ORDER BY sq DESC NULLS LAST, rep ASC NULLS FIRST LIMIT 3
+
+query TI rowsort
+SELECT tag, COUNT(*) FROM sales GROUP BY tag
+
+query TII rowsort
+SELECT tag, COUNT(qty), COUNT(DISTINCT cat) FROM sales GROUP BY tag
+
+query TRR rowsort
+SELECT tag, SUM(qty), TOTAL(qty) FROM sales GROUP BY tag
+
+query TRII rowsort
+SELECT tag, AVG(price), MIN(price), MAX(price) FROM sales GROUP BY tag
+
+query TI nosort
+SELECT tag, COUNT(*) AS cnt FROM sales GROUP BY tag ORDER BY cnt DESC, tag ASC NULLS FIRST
+
+query TI nosort
+SELECT tag, SUM(qty) AS sq FROM sales GROUP BY tag ORDER BY sq DESC NULLS LAST, tag ASC NULLS FIRST LIMIT 3
+
+# GROUP BY multiple columns (with NULL groups)
+
+query TTI rowsort
+SELECT region, cat, COUNT(*) FROM sales GROUP BY region, cat
+
+query TTI rowsort
+SELECT region, cat, SUM(qty) FROM sales GROUP BY region, cat
+
+query TTR rowsort
+SELECT region, cat, AVG(price) FROM sales GROUP BY region, cat
+
+query TTII rowsort
+SELECT region, cat, MIN(qty), MAX(qty) FROM sales GROUP BY region, cat
+
+query TTI nosort
+SELECT region, cat, COUNT(*) FROM sales GROUP BY region, cat ORDER BY region ASC NULLS FIRST, cat ASC NULLS FIRST
+
+query TTI rowsort
+SELECT region, tag, COUNT(*) FROM sales GROUP BY region, tag
+
+query TTI rowsort
+SELECT region, tag, SUM(qty) FROM sales GROUP BY region, tag
+
+query TTR rowsort
+SELECT region, tag, AVG(price) FROM sales GROUP BY region, tag
+
+query TTII rowsort
+SELECT region, tag, MIN(qty), MAX(qty) FROM sales GROUP BY region, tag
+
+query TTI nosort
+SELECT region, tag, COUNT(*) FROM sales GROUP BY region, tag ORDER BY region ASC NULLS FIRST, tag ASC NULLS FIRST
+
+query TTI rowsort
+SELECT cat, tag, COUNT(*) FROM sales GROUP BY cat, tag
+
+query TTI rowsort
+SELECT cat, tag, SUM(qty) FROM sales GROUP BY cat, tag
+
+query TTR rowsort
+SELECT cat, tag, AVG(price) FROM sales GROUP BY cat, tag
+
+query TTII rowsort
+SELECT cat, tag, MIN(qty), MAX(qty) FROM sales GROUP BY cat, tag
+
+query TTI nosort
+SELECT cat, tag, COUNT(*) FROM sales GROUP BY cat, tag ORDER BY cat ASC NULLS FIRST, tag ASC NULLS FIRST
+
+query TTI rowsort
+SELECT rep, cat, COUNT(*) FROM sales GROUP BY rep, cat
+
+query TTI rowsort
+SELECT rep, cat, SUM(qty) FROM sales GROUP BY rep, cat
+
+query TTR rowsort
+SELECT rep, cat, AVG(price) FROM sales GROUP BY rep, cat
+
+query TTII rowsort
+SELECT rep, cat, MIN(qty), MAX(qty) FROM sales GROUP BY rep, cat
+
+query TTI nosort
+SELECT rep, cat, COUNT(*) FROM sales GROUP BY rep, cat ORDER BY rep ASC NULLS FIRST, cat ASC NULLS FIRST
+
+# GROUP BY expressions
+
+query II nosort
+SELECT qty % 2, COUNT(*) FROM sales GROUP BY qty % 2 ORDER BY 1 NULLS FIRST
+
+query TI nosort
+SELECT UPPER(cat), COUNT(*) FROM sales GROUP BY UPPER(cat) ORDER BY 1
+
+query TI nosort
+SELECT COALESCE(region, 'unknown'), SUM(qty) FROM sales GROUP BY COALESCE(region, 'unknown') ORDER BY 1
+
+query TI nosort
+SELECT CASE WHEN price >= 40 THEN 'high' WHEN price >= 10 THEN 'mid' ELSE 'low' END, COUNT(*) FROM sales GROUP BY 1 ORDER BY 1
+
+query TI nosort
+SELECT SUBSTR(rep, 1, 1), COUNT(*) FROM sales GROUP BY SUBSTR(rep, 1, 1) ORDER BY 1
+
+# HAVING filters (grid over thresholds)
+
+query TI rowsort
+SELECT region, COUNT(*) FROM sales GROUP BY region HAVING COUNT(*) >= 1
+
+query TI rowsort
+SELECT cat, COUNT(*) FROM sales GROUP BY cat HAVING COUNT(*) >= 1
+
+query TI rowsort
+SELECT rep, COUNT(*) FROM sales GROUP BY rep HAVING COUNT(*) >= 1
+
+query TI rowsort
+SELECT region, SUM(qty) FROM sales GROUP BY region HAVING SUM(qty) >= 4
+
+query TI rowsort
+SELECT cat, MIN(price) FROM sales GROUP BY cat HAVING MIN(price) >= 2
+
+query TI rowsort
+SELECT tag, MAX(price) FROM sales GROUP BY tag HAVING MAX(price) >= 10
+
+query TI rowsort
+SELECT region, COUNT(*) FROM sales GROUP BY region HAVING COUNT(*) >= 2
+
+query TI rowsort
+SELECT cat, COUNT(*) FROM sales GROUP BY cat HAVING COUNT(*) >= 2
+
+query TI rowsort
+SELECT rep, COUNT(*) FROM sales GROUP BY rep HAVING COUNT(*) >= 2
+
+query TI rowsort
+SELECT region, SUM(qty) FROM sales GROUP BY region HAVING SUM(qty) >= 8
+
+query TI rowsort
+SELECT cat, MIN(price) FROM sales GROUP BY cat HAVING MIN(price) >= 4
+
+query TI rowsort
+SELECT tag, MAX(price) FROM sales GROUP BY tag HAVING MAX(price) >= 20
+
+query TI rowsort
+SELECT region, COUNT(*) FROM sales GROUP BY region HAVING COUNT(*) >= 3
+
+query TI rowsort
+SELECT cat, COUNT(*) FROM sales GROUP BY cat HAVING COUNT(*) >= 3
+
+query TI rowsort
+SELECT rep, COUNT(*) FROM sales GROUP BY rep HAVING COUNT(*) >= 3
+
+query TI rowsort
+SELECT region, SUM(qty) FROM sales GROUP BY region HAVING SUM(qty) >= 12
+
+query TI rowsort
+SELECT cat, MIN(price) FROM sales GROUP BY cat HAVING MIN(price) >= 6
+
+query TI rowsort
+SELECT tag, MAX(price) FROM sales GROUP BY tag HAVING MAX(price) >= 30
+
+query TI rowsort
+SELECT region, COUNT(*) FROM sales GROUP BY region HAVING COUNT(*) >= 4
+
+query TI rowsort
+SELECT cat, COUNT(*) FROM sales GROUP BY cat HAVING COUNT(*) >= 4
+
+query TI rowsort
+SELECT rep, COUNT(*) FROM sales GROUP BY rep HAVING COUNT(*) >= 4
+
+query TI rowsort
+SELECT region, SUM(qty) FROM sales GROUP BY region HAVING SUM(qty) >= 16
+
+query TI rowsort
+SELECT cat, MIN(price) FROM sales GROUP BY cat HAVING MIN(price) >= 8
+
+query TI rowsort
+SELECT tag, MAX(price) FROM sales GROUP BY tag HAVING MAX(price) >= 40
+
+query TI rowsort
+SELECT region, COUNT(*) FROM sales GROUP BY region HAVING COUNT(*) >= 5
+
+query TI rowsort
+SELECT cat, COUNT(*) FROM sales GROUP BY cat HAVING COUNT(*) >= 5
+
+query TI rowsort
+SELECT rep, COUNT(*) FROM sales GROUP BY rep HAVING COUNT(*) >= 5
+
+query TI rowsort
+SELECT region, SUM(qty) FROM sales GROUP BY region HAVING SUM(qty) >= 20
+
+query TI rowsort
+SELECT cat, MIN(price) FROM sales GROUP BY cat HAVING MIN(price) >= 10
+
+query TI rowsort
+SELECT tag, MAX(price) FROM sales GROUP BY tag HAVING MAX(price) >= 50
+
+query TI rowsort
+SELECT region, COUNT(*) FROM sales GROUP BY region HAVING COUNT(*) >= 6
+
+query TI rowsort
+SELECT cat, COUNT(*) FROM sales GROUP BY cat HAVING COUNT(*) >= 6
+
+query TI rowsort
+SELECT rep, COUNT(*) FROM sales GROUP BY rep HAVING COUNT(*) >= 6
+
+query TI rowsort
+SELECT region, SUM(qty) FROM sales GROUP BY region HAVING SUM(qty) >= 24
+
+query TI rowsort
+SELECT cat, MIN(price) FROM sales GROUP BY cat HAVING MIN(price) >= 12
+
+query TI rowsort
+SELECT tag, MAX(price) FROM sales GROUP BY tag HAVING MAX(price) >= 60
+
+# HAVING without GROUP BY
+
+query I nosort
+SELECT COUNT(*) FROM sales HAVING COUNT(*) >= 10
+
+query I nosort
+SELECT SUM(qty) FROM sales HAVING SUM(qty) >= 10
+
+query I nosort
+SELECT COUNT(*) FROM sales HAVING COUNT(*) >= 20
+
+query I nosort
+SELECT SUM(qty) FROM sales HAVING SUM(qty) >= 20
+
+query I nosort
+SELECT COUNT(*) FROM sales HAVING COUNT(*) >= 30
+
+query I nosort
+SELECT SUM(qty) FROM sales HAVING SUM(qty) >= 30
+
+# Aggregates with WHERE filter variations
+
+query IIIR nosort
+SELECT COUNT(*), COUNT(qty), SUM(qty), TOTAL(qty) FROM sales WHERE region = 'east'
+
+query III nosort
+SELECT MIN(price), MAX(price), COUNT(DISTINCT cat) FROM sales WHERE region = 'east'
+
+query IIIR nosort
+SELECT COUNT(*), COUNT(qty), SUM(qty), TOTAL(qty) FROM sales WHERE region = 'west'
+
+query III nosort
+SELECT MIN(price), MAX(price), COUNT(DISTINCT cat) FROM sales WHERE region = 'west'
+
+query IIIR nosort
+SELECT COUNT(*), COUNT(qty), SUM(qty), TOTAL(qty) FROM sales WHERE region = 'north'
+
+query III nosort
+SELECT MIN(price), MAX(price), COUNT(DISTINCT cat) FROM sales WHERE region = 'north'
+
+query IIIR nosort
+SELECT COUNT(*), COUNT(qty), SUM(qty), TOTAL(qty) FROM sales WHERE region = 'south'
+
+query III nosort
+SELECT MIN(price), MAX(price), COUNT(DISTINCT cat) FROM sales WHERE region = 'south'
+
+query IIIR nosort
+SELECT COUNT(*), COUNT(qty), SUM(qty), TOTAL(qty) FROM sales WHERE region = 'missing'
+
+query III nosort
+SELECT MIN(price), MAX(price), COUNT(DISTINCT cat) FROM sales WHERE region = 'missing'
+
+query IIIR nosort
+SELECT COUNT(*), COUNT(qty), SUM(qty), AVG(price) FROM sales WHERE cat = 'book'
+
+query TI rowsort
+SELECT region, SUM(qty * price) FROM sales WHERE cat = 'book' GROUP BY region
+
+query IIIR nosort
+SELECT COUNT(*), COUNT(qty), SUM(qty), AVG(price) FROM sales WHERE cat = 'pen'
+
+query TI rowsort
+SELECT region, SUM(qty * price) FROM sales WHERE cat = 'pen' GROUP BY region
+
+query IIIR nosort
+SELECT COUNT(*), COUNT(qty), SUM(qty), AVG(price) FROM sales WHERE cat = 'bag'
+
+query TI rowsort
+SELECT region, SUM(qty * price) FROM sales WHERE cat = 'bag' GROUP BY region
+
+# Aggregates combined with JOINs
+
+statement ok
+CREATE TABLE cat_info (cat TEXT PRIMARY KEY, margin INTEGER)
+
+statement ok
+INSERT INTO cat_info VALUES ('book', 20), ('pen', 50), ('bag', 30), ('hat', 40)
+
+query TI rowsort
+SELECT c.cat, COUNT(s.id) FROM cat_info c LEFT JOIN sales s ON c.cat = s.cat GROUP BY c.cat
+
+query TR rowsort
+SELECT c.cat, TOTAL(s.qty) FROM cat_info c LEFT JOIN sales s ON c.cat = s.cat GROUP BY c.cat
+
+query TI rowsort
+SELECT s.region, SUM(s.qty * c.margin) FROM sales s JOIN cat_info c ON s.cat = c.cat GROUP BY s.region
+
+query TI nosort
+SELECT c.cat, COUNT(s.id) AS cnt FROM cat_info c LEFT JOIN sales s ON c.cat = s.cat GROUP BY c.cat ORDER BY cnt DESC, c.cat ASC
+
+query TI nosort
+SELECT c.cat, SUM(s.qty) FROM cat_info c LEFT JOIN sales s ON c.cat = s.cat GROUP BY c.cat HAVING COUNT(s.id) >= 3 ORDER BY c.cat
+
+query TI nosort
+SELECT s.region, COUNT(DISTINCT c.cat) FROM sales s JOIN cat_info c ON s.cat = c.cat GROUP BY s.region ORDER BY s.region NULLS FIRST
+
+# DISTINCT with GROUP BY and ORDER BY / LIMIT
+
+query TI nosort
+SELECT region, COUNT(*) AS cnt FROM sales GROUP BY region ORDER BY cnt DESC, region ASC NULLS FIRST LIMIT 1
+
+query TI nosort
+SELECT rep, SUM(qty) AS sq FROM sales GROUP BY rep ORDER BY sq DESC NULLS LAST, rep ASC LIMIT 1
+
+query TI nosort
+SELECT region, COUNT(*) AS cnt FROM sales GROUP BY region ORDER BY cnt DESC, region ASC NULLS FIRST LIMIT 2
+
+query TI nosort
+SELECT rep, SUM(qty) AS sq FROM sales GROUP BY rep ORDER BY sq DESC NULLS LAST, rep ASC LIMIT 2
+
+query TI nosort
+SELECT region, COUNT(*) AS cnt FROM sales GROUP BY region ORDER BY cnt DESC, region ASC NULLS FIRST LIMIT 3
+
+query TI nosort
+SELECT rep, SUM(qty) AS sq FROM sales GROUP BY rep ORDER BY sq DESC NULLS LAST, rep ASC LIMIT 3
+
+query TI nosort
+SELECT region, COUNT(*) AS cnt FROM sales GROUP BY region ORDER BY cnt DESC, region ASC NULLS FIRST LIMIT 4
+
+query TI nosort
+SELECT rep, SUM(qty) AS sq FROM sales GROUP BY rep ORDER BY sq DESC NULLS LAST, rep ASC LIMIT 4
+
+query TI nosort
+SELECT region, COUNT(*) AS cnt FROM sales GROUP BY region ORDER BY cnt DESC, region ASC NULLS FIRST LIMIT 5
+
+query TI nosort
+SELECT rep, SUM(qty) AS sq FROM sales GROUP BY rep ORDER BY sq DESC NULLS LAST, rep ASC LIMIT 5
+
+query I nosort
+SELECT DISTINCT COUNT(*) FROM sales GROUP BY region ORDER BY 1
+
+query T nosort
+SELECT DISTINCT region FROM sales ORDER BY region ASC NULLS FIRST
+
+# MIN/MAX on text values
+
+query TT nosort
+SELECT MIN(rep), MAX(rep) FROM sales
+
+query TTT rowsort
+SELECT cat, MIN(rep), MAX(rep) FROM sales GROUP BY cat
+
+query TTT rowsort
+SELECT region, MIN(cat), MAX(cat) FROM sales GROUP BY region
+
+# Additional WHERE + GROUP BY + HAVING matrix
+
+query TI rowsort
+SELECT region, COUNT(*) FROM sales WHERE price >= 1 GROUP BY region
+
+query TI rowsort
+SELECT cat, COUNT(*) FROM sales WHERE price >= 1 GROUP BY cat
+
+query I nosort
+SELECT COUNT(*) FROM sales WHERE price >= 1
+
+query TR rowsort
+SELECT rep, TOTAL(qty) FROM sales WHERE price >= 1 GROUP BY rep
+
+query TI rowsort
+SELECT region, SUM(qty) FROM sales WHERE price >= 1 GROUP BY region HAVING COUNT(*) >= 1
+
+query TI rowsort
+SELECT region, COUNT(*) FROM sales WHERE price >= 5 GROUP BY region
+
+query TI rowsort
+SELECT cat, COUNT(*) FROM sales WHERE price >= 5 GROUP BY cat
+
+query I nosort
+SELECT COUNT(*) FROM sales WHERE price >= 5
+
+query TR rowsort
+SELECT rep, TOTAL(qty) FROM sales WHERE price >= 5 GROUP BY rep
+
+query TI rowsort
+SELECT region, SUM(qty) FROM sales WHERE price >= 5 GROUP BY region HAVING COUNT(*) >= 1
+
+query TI rowsort
+SELECT region, COUNT(*) FROM sales WHERE price >= 10 GROUP BY region
+
+query TI rowsort
+SELECT cat, COUNT(*) FROM sales WHERE price >= 10 GROUP BY cat
+
+query I nosort
+SELECT COUNT(*) FROM sales WHERE price >= 10
+
+query TR rowsort
+SELECT rep, TOTAL(qty) FROM sales WHERE price >= 10 GROUP BY rep
+
+query TI rowsort
+SELECT region, SUM(qty) FROM sales WHERE price >= 10 GROUP BY region HAVING COUNT(*) >= 1
+
+query TI rowsort
+SELECT region, COUNT(*) FROM sales WHERE price >= 15 GROUP BY region
+
+query TI rowsort
+SELECT cat, COUNT(*) FROM sales WHERE price >= 15 GROUP BY cat
+
+query I nosort
+SELECT COUNT(*) FROM sales WHERE price >= 15
+
+query TR rowsort
+SELECT rep, TOTAL(qty) FROM sales WHERE price >= 15 GROUP BY rep
+
+query TI rowsort
+SELECT region, SUM(qty) FROM sales WHERE price >= 15 GROUP BY region HAVING COUNT(*) >= 1
+
+query TI rowsort
+SELECT region, COUNT(*) FROM sales WHERE price >= 20 GROUP BY region
+
+query TI rowsort
+SELECT cat, COUNT(*) FROM sales WHERE price >= 20 GROUP BY cat
+
+query I nosort
+SELECT COUNT(*) FROM sales WHERE price >= 20
+
+query TR rowsort
+SELECT rep, TOTAL(qty) FROM sales WHERE price >= 20 GROUP BY rep
+
+query TI rowsort
+SELECT region, SUM(qty) FROM sales WHERE price >= 20 GROUP BY region HAVING COUNT(*) >= 1
+
+query TI rowsort
+SELECT region, COUNT(*) FROM sales WHERE price >= 40 GROUP BY region
+
+query TI rowsort
+SELECT cat, COUNT(*) FROM sales WHERE price >= 40 GROUP BY cat
+
+query I nosort
+SELECT COUNT(*) FROM sales WHERE price >= 40
+
+query TR rowsort
+SELECT rep, TOTAL(qty) FROM sales WHERE price >= 40 GROUP BY rep
+
+query TI rowsort
+SELECT region, SUM(qty) FROM sales WHERE price >= 40 GROUP BY region HAVING COUNT(*) >= 1
+
+query TI rowsort
+SELECT cat, COUNT(*) FROM sales WHERE qty <= 0 GROUP BY cat
+
+query TI rowsort
+SELECT region, COUNT(*) FROM sales WHERE qty <= 0 GROUP BY region
+
+query I nosort
+SELECT COUNT(DISTINCT rep) FROM sales WHERE qty <= 0
+
+query TR rowsort
+SELECT tag, AVG(price) FROM sales WHERE qty <= 0 GROUP BY tag
+
+query TI rowsort
+SELECT cat, COUNT(*) FROM sales WHERE qty <= 1 GROUP BY cat
+
+query TI rowsort
+SELECT region, COUNT(*) FROM sales WHERE qty <= 1 GROUP BY region
+
+query I nosort
+SELECT COUNT(DISTINCT rep) FROM sales WHERE qty <= 1
+
+query TR rowsort
+SELECT tag, AVG(price) FROM sales WHERE qty <= 1 GROUP BY tag
+
+query TI rowsort
+SELECT cat, COUNT(*) FROM sales WHERE qty <= 2 GROUP BY cat
+
+query TI rowsort
+SELECT region, COUNT(*) FROM sales WHERE qty <= 2 GROUP BY region
+
+query I nosort
+SELECT COUNT(DISTINCT rep) FROM sales WHERE qty <= 2
+
+query TR rowsort
+SELECT tag, AVG(price) FROM sales WHERE qty <= 2 GROUP BY tag
+
+query TI rowsort
+SELECT cat, COUNT(*) FROM sales WHERE qty <= 3 GROUP BY cat
+
+query TI rowsort
+SELECT region, COUNT(*) FROM sales WHERE qty <= 3 GROUP BY region
+
+query I nosort
+SELECT COUNT(DISTINCT rep) FROM sales WHERE qty <= 3
+
+query TR rowsort
+SELECT tag, AVG(price) FROM sales WHERE qty <= 3 GROUP BY tag
+
+query TI rowsort
+SELECT cat, COUNT(*) FROM sales WHERE qty <= 5 GROUP BY cat
+
+query TI rowsort
+SELECT region, COUNT(*) FROM sales WHERE qty <= 5 GROUP BY region
+
+query I nosort
+SELECT COUNT(DISTINCT rep) FROM sales WHERE qty <= 5
+
+query TR rowsort
+SELECT tag, AVG(price) FROM sales WHERE qty <= 5 GROUP BY tag
+
+query TI rowsort
+SELECT cat, COUNT(*) FROM sales WHERE qty <= 10 GROUP BY cat
+
+query TI rowsort
+SELECT region, COUNT(*) FROM sales WHERE qty <= 10 GROUP BY region
+
+query I nosort
+SELECT COUNT(DISTINCT rep) FROM sales WHERE qty <= 10
+
+query TR rowsort
+SELECT tag, AVG(price) FROM sales WHERE qty <= 10 GROUP BY tag
+
+# Extra aggregate matrix over sales2 with negative and zero values
+
+statement ok
+CREATE TABLE sales2 (id INTEGER PRIMARY KEY, g TEXT, v INTEGER)
+
+statement ok
+INSERT INTO sales2 VALUES (1, 'a', -10)
+
+statement ok
+INSERT INTO sales2 VALUES (2, 'a', 0)
+
+statement ok
+INSERT INTO sales2 VALUES (3, 'a', 10)
+
+statement ok
+INSERT INTO sales2 VALUES (4, 'a', NULL)
+
+statement ok
+INSERT INTO sales2 VALUES (5, 'b', -5)
+
+statement ok
+INSERT INTO sales2 VALUES (6, 'b', -5)
+
+statement ok
+INSERT INTO sales2 VALUES (7, 'b', NULL)
+
+statement ok
+INSERT INTO sales2 VALUES (8, 'c', 0)
+
+statement ok
+INSERT INTO sales2 VALUES (9, 'c', 0)
+
+statement ok
+INSERT INTO sales2 VALUES (10, NULL, 7)
+
+statement ok
+INSERT INTO sales2 VALUES (11, NULL, -3)
+
+statement ok
+INSERT INTO sales2 VALUES (12, 'd', NULL)
+
+query T rowsort
+SELECT COUNT(*) FROM sales2
+
+query TT rowsort
+SELECT g, COUNT(*) FROM sales2 GROUP BY g
+
+query TT nosort
+SELECT g, COUNT(*) FROM sales2 GROUP BY g ORDER BY g ASC NULLS FIRST
+
+query T rowsort
+SELECT COUNT(v) FROM sales2
+
+query TT rowsort
+SELECT g, COUNT(v) FROM sales2 GROUP BY g
+
+query TT nosort
+SELECT g, COUNT(v) FROM sales2 GROUP BY g ORDER BY g ASC NULLS FIRST
+
+query T rowsort
+SELECT COUNT(DISTINCT v) FROM sales2
+
+query TT rowsort
+SELECT g, COUNT(DISTINCT v) FROM sales2 GROUP BY g
+
+query TT nosort
+SELECT g, COUNT(DISTINCT v) FROM sales2 GROUP BY g ORDER BY g ASC NULLS FIRST
+
+query T rowsort
+SELECT SUM(v) FROM sales2
+
+query TT rowsort
+SELECT g, SUM(v) FROM sales2 GROUP BY g
+
+query TT nosort
+SELECT g, SUM(v) FROM sales2 GROUP BY g ORDER BY g ASC NULLS FIRST
+
+query T rowsort
+SELECT TOTAL(v) FROM sales2
+
+query TT rowsort
+SELECT g, TOTAL(v) FROM sales2 GROUP BY g
+
+query TT nosort
+SELECT g, TOTAL(v) FROM sales2 GROUP BY g ORDER BY g ASC NULLS FIRST
+
+query T rowsort
+SELECT AVG(v) FROM sales2
+
+query TT rowsort
+SELECT g, AVG(v) FROM sales2 GROUP BY g
+
+query TT nosort
+SELECT g, AVG(v) FROM sales2 GROUP BY g ORDER BY g ASC NULLS FIRST
+
+query T rowsort
+SELECT MIN(v) FROM sales2
+
+query TT rowsort
+SELECT g, MIN(v) FROM sales2 GROUP BY g
+
+query TT nosort
+SELECT g, MIN(v) FROM sales2 GROUP BY g ORDER BY g ASC NULLS FIRST
+
+query T rowsort
+SELECT MAX(v) FROM sales2
+
+query TT rowsort
+SELECT g, MAX(v) FROM sales2 GROUP BY g
+
+query TT nosort
+SELECT g, MAX(v) FROM sales2 GROUP BY g ORDER BY g ASC NULLS FIRST
+
+query TT rowsort
+SELECT g, SUM(v) FROM sales2 GROUP BY g HAVING SUM(v) >= -10
+
+query TT rowsort
+SELECT g, MIN(v) FROM sales2 GROUP BY g HAVING MIN(v) <= -10
+
+query TT rowsort
+SELECT g, MAX(v) FROM sales2 GROUP BY g HAVING MAX(v) >= -10
+
+query TT rowsort
+SELECT g, SUM(v) FROM sales2 GROUP BY g HAVING SUM(v) >= -5
+
+query TT rowsort
+SELECT g, MIN(v) FROM sales2 GROUP BY g HAVING MIN(v) <= -5
+
+query TT rowsort
+SELECT g, MAX(v) FROM sales2 GROUP BY g HAVING MAX(v) >= -5
+
+query TT rowsort
+SELECT g, SUM(v) FROM sales2 GROUP BY g HAVING SUM(v) >= 0
+
+query TT rowsort
+SELECT g, MIN(v) FROM sales2 GROUP BY g HAVING MIN(v) <= 0
+
+query TT rowsort
+SELECT g, MAX(v) FROM sales2 GROUP BY g HAVING MAX(v) >= 0
+
+query TT rowsort
+SELECT g, SUM(v) FROM sales2 GROUP BY g HAVING SUM(v) >= 1
+
+query TT rowsort
+SELECT g, MIN(v) FROM sales2 GROUP BY g HAVING MIN(v) <= 1
+
+query TT rowsort
+SELECT g, MAX(v) FROM sales2 GROUP BY g HAVING MAX(v) >= 1
+
+query TT rowsort
+SELECT g, SUM(v) FROM sales2 GROUP BY g HAVING SUM(v) >= 5
+
+query TT rowsort
+SELECT g, MIN(v) FROM sales2 GROUP BY g HAVING MIN(v) <= 5
+
+query TT rowsort
+SELECT g, MAX(v) FROM sales2 GROUP BY g HAVING MAX(v) >= 5
+
+query TT rowsort
+SELECT g, SUM(v) FROM sales2 GROUP BY g HAVING SUM(v) >= 10
+
+query TT rowsort
+SELECT g, MIN(v) FROM sales2 GROUP BY g HAVING MIN(v) <= 10
+
+query TT rowsort
+SELECT g, MAX(v) FROM sales2 GROUP BY g HAVING MAX(v) >= 10

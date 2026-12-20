@@ -297,23 +297,41 @@ impl<F: DiskFile> Connection<F> {
         wal_reader: F,
         wal_writer_file: F,
     ) -> Result<Self, SqlError> {
-        // Peek the 100-byte header from the main DB file to discover page_size.
+        // Inspect WAL first so that if power failed mid-checkpoint (leaving a torn
+        // page 1 or torn trailing page in the main `.db` file while the intact pages
+        // remain durably in the WAL), we can still determine `page_size` from the WAL
+        // header and recover cleanly via the WAL-first pager.
+        let wal_rec = recover_wal_file(&wal_writer_file)?;
+
+        // Peek the 100-byte header from the main DB file to discover page_size,
+        // falling back to the recovered WAL header if page 1 was torn mid-checkpoint.
         let mut hdr_buf = [0u8; SQLITE_HEADER_SIZE];
-        db_file.read_at(0, &mut hdr_buf)?;
-        let initial_hdr = decode_header(&hdr_buf)
-            .map_err(|e| SqlError::Corrupt(format!("invalid SQLite database header: {e:?}")))?;
-        let page_size = initial_hdr.page_size as usize;
+        let initial_page_size = match db_file
+            .read_at(0, &mut hdr_buf)
+            .ok()
+            .and_then(|()| decode_header(&hdr_buf).ok())
+        {
+            Some(hdr) => hdr.page_size,
+            None => match wal_rec.header {
+                Some(ref wh) if wal_rec.db_size > 0 => wh.page_size,
+                _ => {
+                    return Err(SqlError::Corrupt(
+                        "invalid SQLite database header".to_string(),
+                    ));
+                }
+            },
+        };
+        let page_size = initial_page_size as usize;
 
         let mut pager =
             Pager::open_and_recover(db_file, wal_reader, page_size, DEFAULT_CACHE_CAPACITY)?;
 
-        let wal_rec = recover_wal_file(&wal_writer_file)?;
         let wal = if wal_rec.header.is_some() {
             WalWriter::from_recovered(wal_writer_file, &wal_rec)?
         } else {
             WalWriter::create(
                 wal_writer_file,
-                initial_hdr.page_size,
+                initial_page_size,
                 0,
                 0x5653_514c,
                 0x0003_0002,
@@ -335,8 +353,16 @@ impl<F: DiskFile> Connection<F> {
         let header = decode_header(&page1_bytes[..SQLITE_HEADER_SIZE])
             .map_err(|e| SqlError::Corrupt(format!("invalid page-1 header: {e:?}")))?;
 
-        let file_pages = page_count_from_bytes(pager.file().file_size()?, header.page_size)?;
+        let raw_file_size = pager.file().file_size()?;
         let wal_db_size = wal_rec.db_size;
+        let file_pages = if wal_db_size > 0 {
+            // A crash mid-checkpoint may leave a torn trailing page in `.db` while
+            // the complete committed page image is still durably in the WAL.
+            u32::try_from(raw_file_size / u64::from(header.page_size))
+                .map_err(|_| SqlError::Corrupt("database file size overflow".into()))?
+        } else {
+            page_count_from_bytes(raw_file_size, header.page_size)?
+        };
         let hdr_pages = if header.database_size_pages > 0
             && header.file_change_counter == header.version_valid_for
         {

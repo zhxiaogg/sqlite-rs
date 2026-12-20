@@ -1,0 +1,1157 @@
+# Indexes, UNIQUE constraints, composite/DESC indexes, range scans, DML consistency
+#
+
+# Base table with single and multi-column indexes
+
+statement ok
+CREATE TABLE idx_t (id INTEGER PRIMARY KEY, a INTEGER, b TEXT, c INTEGER)
+
+statement ok
+CREATE INDEX idx_a ON idx_t (a)
+
+statement ok
+CREATE INDEX IF NOT EXISTS idx_a ON idx_t (a)
+
+statement ok
+CREATE INDEX idx_b_desc ON idx_t (b ASC)
+
+statement ok
+CREATE INDEX idx_ac ON idx_t (a ASC, c ASC)
+
+statement ok
+CREATE INDEX idx_ba ON idx_t (b, a)
+
+# Insert rows including NULLs and duplicates
+
+statement ok
+INSERT INTO idx_t VALUES (1, 10, 'alpha', 100)
+
+statement ok
+INSERT INTO idx_t VALUES (2, 20, 'beta', 200)
+
+statement ok
+INSERT INTO idx_t VALUES (3, 10, 'gamma', 150)
+
+statement ok
+INSERT INTO idx_t VALUES (4, 30, 'alpha', 50)
+
+statement ok
+INSERT INTO idx_t VALUES (5, NULL, 'delta', 300)
+
+statement ok
+INSERT INTO idx_t VALUES (6, 20, NULL, 250)
+
+statement ok
+INSERT INTO idx_t VALUES (7, 40, 'beta', 100)
+
+statement ok
+INSERT INTO idx_t VALUES (8, 10, 'alpha', 300)
+
+statement ok
+INSERT INTO idx_t VALUES (9, NULL, NULL, NULL)
+
+statement ok
+INSERT INTO idx_t VALUES (10, 50, 'epsilon', 0)
+
+statement ok
+INSERT INTO idx_t VALUES (11, -10, 'alpha', 75)
+
+statement ok
+INSERT INTO idx_t VALUES (12, 30, 'gamma', 400)
+
+statement ok
+INSERT INTO idx_t VALUES (13, 20, 'delta', 150)
+
+statement ok
+INSERT INTO idx_t VALUES (14, 0, 'zero', 10)
+
+statement ok
+INSERT INTO idx_t VALUES (15, 10, 'beta', 50)
+
+# Point lookups on indexed column a
+
+query IIT nosort
+SELECT id, a, b FROM idx_t WHERE a = -10 ORDER BY id
+
+query IIT nosort
+SELECT id, a, b FROM idx_t WHERE a = 0 ORDER BY id
+
+query IIT nosort
+SELECT id, a, b FROM idx_t WHERE a = 10 ORDER BY id
+
+query IIT nosort
+SELECT id, a, b FROM idx_t WHERE a = 20 ORDER BY id
+
+query IIT nosort
+SELECT id, a, b FROM idx_t WHERE a = 30 ORDER BY id
+
+query IIT nosort
+SELECT id, a, b FROM idx_t WHERE a = 40 ORDER BY id
+
+query IIT nosort
+SELECT id, a, b FROM idx_t WHERE a = 50 ORDER BY id
+
+query IIT nosort
+SELECT id, a, b FROM idx_t WHERE a = 99 ORDER BY id
+
+# Range scans on indexed column a
+
+query I nosort
+SELECT id FROM idx_t WHERE a < -10 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a < 0 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a < 10 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a < 20 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a < 30 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a < 50 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a <= -10 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a <= 0 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a <= 10 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a <= 20 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a <= 30 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a <= 50 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a > -10 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a > 0 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a > 10 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a > 20 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a > 30 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a > 50 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a >= -10 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a >= 0 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a >= 10 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a >= 20 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a >= 30 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a >= 50 ORDER BY id
+
+# BETWEEN and IN lookups on indexed columns
+
+query I nosort
+SELECT id FROM idx_t WHERE a BETWEEN -10 AND 0 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a BETWEEN 0 AND 20 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a BETWEEN 10 AND 30 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a BETWEEN 20 AND 50 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a BETWEEN 35 AND 45 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a BETWEEN 60 AND 100 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a IN (10) ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a IN (10, 20) ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a IN (-10, 0, 50) ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a IN (99, 100) ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a IN (10, 30, NULL) ORDER BY id
+
+# IS NULL / IS NOT NULL on indexed columns
+
+query I nosort
+SELECT id FROM idx_t WHERE a IS NULL ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a IS NOT NULL ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE b IS NULL ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE b IS NOT NULL ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a IS NULL AND b IS NULL ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a IS NOT NULL AND b IS NULL ORDER BY id
+
+# DESC index lookups and ordering
+
+query II nosort
+SELECT id, a FROM idx_t WHERE b = 'alpha' ORDER BY id
+
+query II nosort
+SELECT id, a FROM idx_t WHERE b = 'beta' ORDER BY id
+
+query II nosort
+SELECT id, a FROM idx_t WHERE b = 'delta' ORDER BY id
+
+query II nosort
+SELECT id, a FROM idx_t WHERE b = 'epsilon' ORDER BY id
+
+query II nosort
+SELECT id, a FROM idx_t WHERE b = 'gamma' ORDER BY id
+
+query II nosort
+SELECT id, a FROM idx_t WHERE b = 'zero' ORDER BY id
+
+query II nosort
+SELECT id, a FROM idx_t WHERE b = 'missing' ORDER BY id
+
+query IT nosort
+SELECT id, b FROM idx_t ORDER BY b DESC, id ASC
+
+query IT nosort
+SELECT id, b FROM idx_t ORDER BY b ASC, id ASC
+
+# Composite index prefix and full lookups
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 10 AND c >= 50 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 10 AND c >= 100 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 10 AND c >= 150 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 10 AND c >= 200 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 10 AND c >= 300 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 20 AND c >= 50 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 20 AND c >= 100 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 20 AND c >= 150 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 20 AND c >= 200 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 20 AND c >= 300 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 30 AND c >= 50 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 30 AND c >= 100 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 30 AND c >= 150 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 30 AND c >= 200 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 30 AND c >= 300 ORDER BY id
+
+query II nosort
+SELECT id, a FROM idx_t WHERE b = 'alpha' AND a >= 10 ORDER BY id
+
+query II nosort
+SELECT id, a FROM idx_t WHERE b = 'alpha' ORDER BY a ASC, id ASC
+
+query II nosort
+SELECT id, a FROM idx_t WHERE b = 'beta' AND a >= 10 ORDER BY id
+
+query II nosort
+SELECT id, a FROM idx_t WHERE b = 'beta' ORDER BY a ASC, id ASC
+
+query II nosort
+SELECT id, a FROM idx_t WHERE b = 'gamma' AND a >= 10 ORDER BY id
+
+query II nosort
+SELECT id, a FROM idx_t WHERE b = 'gamma' ORDER BY a ASC, id ASC
+
+# UNIQUE index with multiple NULLs allowed
+
+statement ok
+CREATE TABLE uniq_t (id INTEGER PRIMARY KEY, code TEXT, num INTEGER)
+
+statement ok
+CREATE UNIQUE INDEX idx_uniq_code ON uniq_t (code)
+
+statement ok
+CREATE UNIQUE INDEX idx_uniq_num ON uniq_t (num)
+
+statement ok
+INSERT INTO uniq_t VALUES (1, 'a', 10)
+
+statement ok
+INSERT INTO uniq_t VALUES (2, 'b', 20)
+
+statement ok
+INSERT INTO uniq_t VALUES (3, NULL, NULL)
+
+statement ok
+INSERT INTO uniq_t VALUES (4, NULL, NULL)
+
+statement ok
+INSERT INTO uniq_t VALUES (5, NULL, 30)
+
+statement error
+INSERT INTO uniq_t VALUES (6, 'a', 40)
+
+statement error
+INSERT INTO uniq_t VALUES (7, 'c', 10)
+
+statement error
+INSERT INTO uniq_t VALUES (1, 'z', 99)
+
+query ITI nosort
+SELECT id, code, num FROM uniq_t ORDER BY id
+
+# INSERT OR IGNORE and INSERT OR REPLACE on UNIQUE indexes
+
+statement ok
+INSERT OR IGNORE INTO uniq_t VALUES (8, 'a', 50)
+
+statement ok
+INSERT OR IGNORE INTO uniq_t VALUES (9, 'c', 20)
+
+statement ok
+INSERT OR IGNORE INTO uniq_t VALUES (10, 'd', 40)
+
+query ITI nosort
+SELECT id, code, num FROM uniq_t ORDER BY id
+
+statement ok
+INSERT OR REPLACE INTO uniq_t VALUES (11, 'a', 50)
+
+query ITI nosort
+SELECT id, code, num FROM uniq_t ORDER BY id
+
+query I nosort
+SELECT id FROM uniq_t WHERE code = 'a'
+
+query I nosort
+SELECT id FROM uniq_t WHERE num = 50
+
+statement ok
+INSERT OR REPLACE INTO uniq_t VALUES (12, 'b', 40)
+
+query ITI nosort
+SELECT id, code, num FROM uniq_t ORDER BY id
+
+# Composite PRIMARY KEY and UNIQUE index
+
+statement ok
+CREATE TABLE cpk (k1 INTEGER, k2 TEXT, v INTEGER, PRIMARY KEY (k1, k2))
+
+statement ok
+CREATE INDEX idx_cpk_v ON cpk (v)
+
+statement ok
+INSERT INTO cpk VALUES (1, 'a', 10), (1, 'b', 20), (2, 'a', 10), (2, 'b', 30)
+
+statement error
+INSERT INTO cpk VALUES (1, 'a', 99)
+
+statement ok
+INSERT OR IGNORE INTO cpk VALUES (1, 'a', 99)
+
+query ITI nosort
+SELECT k1, k2, v FROM cpk ORDER BY k1, k2
+
+statement ok
+INSERT OR REPLACE INTO cpk VALUES (1, 'a', 99)
+
+query ITI nosort
+SELECT k1, k2, v FROM cpk ORDER BY k1, k2
+
+query IT rowsort
+SELECT k1, k2 FROM cpk WHERE v = 99
+
+query IT rowsort
+SELECT k1, k2 FROM cpk WHERE v = 10
+
+# Composite UNIQUE index with NULLs
+
+statement ok
+CREATE TABLE ucomp (id INTEGER PRIMARY KEY, x INTEGER, y INTEGER)
+
+statement ok
+CREATE UNIQUE INDEX idx_ucomp_xy ON ucomp (x, y)
+
+statement ok
+INSERT INTO ucomp VALUES (1, 1, 2)
+
+statement ok
+INSERT INTO ucomp VALUES (2, 1, NULL)
+
+statement ok
+INSERT INTO ucomp VALUES (3, 1, NULL)
+
+statement ok
+INSERT INTO ucomp VALUES (4, NULL, 2)
+
+statement ok
+INSERT INTO ucomp VALUES (5, NULL, 2)
+
+statement error
+INSERT INTO ucomp VALUES (6, 1, 2)
+
+query I nosort
+SELECT COUNT(*) FROM ucomp
+
+# Index consistency after UPDATE and DELETE
+
+statement ok
+UPDATE idx_t SET a = 25 WHERE a = 20
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 20 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 25 ORDER BY id
+
+statement ok
+UPDATE idx_t SET b = 'alpha_new' WHERE id IN (1, 4)
+
+query I nosort
+SELECT id FROM idx_t WHERE b = 'alpha' ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE b = 'alpha_new' ORDER BY id
+
+statement ok
+UPDATE idx_t SET a = NULL WHERE id = 3
+
+query I nosort
+SELECT id FROM idx_t WHERE a IS NULL ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 10 ORDER BY id
+
+statement ok
+DELETE FROM idx_t WHERE a = 10
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 10 ORDER BY id
+
+query I nosort
+SELECT COUNT(*) FROM idx_t
+
+statement ok
+DELETE FROM idx_t WHERE b = 'delta'
+
+query I nosort
+SELECT id FROM idx_t WHERE b = 'delta' ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t ORDER BY a ASC NULLS FIRST, id ASC
+
+# Re-inserting after DELETE and checking indexes
+
+statement ok
+INSERT INTO idx_t VALUES (100, 0, 'tag_1', 100)
+
+statement ok
+INSERT INTO idx_t VALUES (101, 10, 'tag_2', 101)
+
+statement ok
+INSERT INTO idx_t VALUES (102, 20, 'tag_0', 102)
+
+statement ok
+INSERT INTO idx_t VALUES (103, 30, 'tag_1', 103)
+
+statement ok
+INSERT INTO idx_t VALUES (104, 40, 'tag_2', 104)
+
+statement ok
+INSERT INTO idx_t VALUES (105, 0, 'tag_0', 105)
+
+statement ok
+INSERT INTO idx_t VALUES (106, 10, 'tag_1', 106)
+
+statement ok
+INSERT INTO idx_t VALUES (107, 20, 'tag_2', 107)
+
+statement ok
+INSERT INTO idx_t VALUES (108, 30, 'tag_0', 108)
+
+statement ok
+INSERT INTO idx_t VALUES (109, 40, 'tag_1', 109)
+
+statement ok
+INSERT INTO idx_t VALUES (110, 0, 'tag_2', 110)
+
+statement ok
+INSERT INTO idx_t VALUES (111, 10, 'tag_0', 111)
+
+statement ok
+INSERT INTO idx_t VALUES (112, 20, 'tag_1', 112)
+
+statement ok
+INSERT INTO idx_t VALUES (113, 30, 'tag_2', 113)
+
+statement ok
+INSERT INTO idx_t VALUES (114, 40, 'tag_0', 114)
+
+statement ok
+INSERT INTO idx_t VALUES (115, 0, 'tag_1', 115)
+
+statement ok
+INSERT INTO idx_t VALUES (116, 10, 'tag_2', 116)
+
+statement ok
+INSERT INTO idx_t VALUES (117, 20, 'tag_0', 117)
+
+statement ok
+INSERT INTO idx_t VALUES (118, 30, 'tag_1', 118)
+
+statement ok
+INSERT INTO idx_t VALUES (119, 40, 'tag_2', 119)
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 0 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 10 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 20 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 30 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 40 ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE b = 'tag_0' ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE b = 'tag_1' ORDER BY id
+
+query I nosort
+SELECT id FROM idx_t WHERE b = 'tag_2' ORDER BY id
+
+# More range scans after mutations
+
+query I nosort
+SELECT COUNT(*) FROM idx_t WHERE a BETWEEN 0 AND 20
+
+query I nosort
+SELECT id FROM idx_t WHERE a >= 0 AND a <= 20 ORDER BY id
+
+query I nosort
+SELECT COUNT(*) FROM idx_t WHERE a BETWEEN 0 AND 30
+
+query I nosort
+SELECT id FROM idx_t WHERE a >= 0 AND a <= 30 ORDER BY id
+
+query I nosort
+SELECT COUNT(*) FROM idx_t WHERE a BETWEEN 0 AND 40
+
+query I nosort
+SELECT id FROM idx_t WHERE a >= 0 AND a <= 40 ORDER BY id
+
+query I nosort
+SELECT COUNT(*) FROM idx_t WHERE a BETWEEN 0 AND 50
+
+query I nosort
+SELECT id FROM idx_t WHERE a >= 0 AND a <= 50 ORDER BY id
+
+query I nosort
+SELECT COUNT(*) FROM idx_t WHERE a BETWEEN 10 AND 20
+
+query I nosort
+SELECT id FROM idx_t WHERE a >= 10 AND a <= 20 ORDER BY id
+
+query I nosort
+SELECT COUNT(*) FROM idx_t WHERE a BETWEEN 10 AND 30
+
+query I nosort
+SELECT id FROM idx_t WHERE a >= 10 AND a <= 30 ORDER BY id
+
+query I nosort
+SELECT COUNT(*) FROM idx_t WHERE a BETWEEN 10 AND 40
+
+query I nosort
+SELECT id FROM idx_t WHERE a >= 10 AND a <= 40 ORDER BY id
+
+query I nosort
+SELECT COUNT(*) FROM idx_t WHERE a BETWEEN 10 AND 50
+
+query I nosort
+SELECT id FROM idx_t WHERE a >= 10 AND a <= 50 ORDER BY id
+
+query I nosort
+SELECT COUNT(*) FROM idx_t WHERE a BETWEEN 20 AND 20
+
+query I nosort
+SELECT id FROM idx_t WHERE a >= 20 AND a <= 20 ORDER BY id
+
+query I nosort
+SELECT COUNT(*) FROM idx_t WHERE a BETWEEN 20 AND 30
+
+query I nosort
+SELECT id FROM idx_t WHERE a >= 20 AND a <= 30 ORDER BY id
+
+query I nosort
+SELECT COUNT(*) FROM idx_t WHERE a BETWEEN 20 AND 40
+
+query I nosort
+SELECT id FROM idx_t WHERE a >= 20 AND a <= 40 ORDER BY id
+
+query I nosort
+SELECT COUNT(*) FROM idx_t WHERE a BETWEEN 20 AND 50
+
+query I nosort
+SELECT id FROM idx_t WHERE a >= 20 AND a <= 50 ORDER BY id
+
+query I nosort
+SELECT COUNT(*) FROM idx_t WHERE a BETWEEN 30 AND 30
+
+query I nosort
+SELECT id FROM idx_t WHERE a >= 30 AND a <= 30 ORDER BY id
+
+query I nosort
+SELECT COUNT(*) FROM idx_t WHERE a BETWEEN 30 AND 40
+
+query I nosort
+SELECT id FROM idx_t WHERE a >= 30 AND a <= 40 ORDER BY id
+
+query I nosort
+SELECT COUNT(*) FROM idx_t WHERE a BETWEEN 30 AND 50
+
+query I nosort
+SELECT id FROM idx_t WHERE a >= 30 AND a <= 50 ORDER BY id
+
+# CREATE / DROP INDEX error and IF EXISTS cases
+
+statement error
+CREATE INDEX idx_a ON idx_t (a)
+
+statement error
+CREATE INDEX idx_bad ON no_such_table (a)
+
+statement error
+CREATE INDEX idx_bad_col ON idx_t (no_such_col)
+
+statement error
+DROP INDEX no_such_idx
+
+statement ok
+DROP INDEX IF EXISTS no_such_idx
+
+statement ok
+DROP INDEX idx_a
+
+statement error
+DROP INDEX idx_a
+
+statement ok
+DROP INDEX IF EXISTS idx_a
+
+statement ok
+CREATE INDEX idx_a ON idx_t (a ASC)
+
+query I nosort
+SELECT id FROM idx_t WHERE a = 20 ORDER BY id
+
+statement ok
+DROP INDEX idx_b_desc
+
+statement ok
+DROP INDEX idx_ac
+
+statement ok
+DROP INDEX idx_ba
+
+query I nosort
+SELECT COUNT(*) FROM idx_t
+
+# UNIQUE constraint error on UPDATE
+
+statement error
+UPDATE uniq_t SET code = 'b' WHERE id = 5
+
+statement ok
+UPDATE uniq_t SET code = NULL WHERE id = 11
+
+query I nosort
+SELECT COUNT(*) FROM uniq_t WHERE code IS NULL
+
+statement ok
+DROP INDEX idx_uniq_code
+
+statement ok
+INSERT INTO uniq_t VALUES (20, 'b', 999)
+
+query I nosort
+SELECT COUNT(*) FROM uniq_t WHERE code = 'b'
+
+# Stress grid of single-table indexed inserts, lookups, updates, deletes
+
+statement ok
+CREATE TABLE grid (k INTEGER PRIMARY KEY, g1 INTEGER, g2 INTEGER, g3 TEXT)
+
+statement ok
+CREATE INDEX idx_grid_g1 ON grid (g1)
+
+statement ok
+CREATE INDEX idx_grid_g12 ON grid (g1, g2 ASC)
+
+statement ok
+CREATE UNIQUE INDEX idx_grid_g3 ON grid (g3)
+
+statement ok
+INSERT INTO grid VALUES (1, 1, 3, 'k01')
+
+statement ok
+INSERT INTO grid VALUES (2, 2, 6, 'k02')
+
+statement ok
+INSERT INTO grid VALUES (3, 3, 2, 'k03')
+
+statement ok
+INSERT INTO grid VALUES (4, 4, 5, 'k04')
+
+statement ok
+INSERT INTO grid VALUES (5, 5, 1, 'k05')
+
+statement ok
+INSERT INTO grid VALUES (6, 0, 4, 'k06')
+
+statement ok
+INSERT INTO grid VALUES (7, 1, 0, 'k07')
+
+statement ok
+INSERT INTO grid VALUES (8, 2, 3, 'k08')
+
+statement ok
+INSERT INTO grid VALUES (9, 3, 6, 'k09')
+
+statement ok
+INSERT INTO grid VALUES (10, 4, 2, 'k10')
+
+statement ok
+INSERT INTO grid VALUES (11, 5, 5, 'k11')
+
+statement ok
+INSERT INTO grid VALUES (12, 0, 1, 'k12')
+
+statement ok
+INSERT INTO grid VALUES (13, 1, 4, 'k13')
+
+statement ok
+INSERT INTO grid VALUES (14, 2, 0, 'k14')
+
+statement ok
+INSERT INTO grid VALUES (15, 3, 3, 'k15')
+
+statement ok
+INSERT INTO grid VALUES (16, 4, 6, 'k16')
+
+statement ok
+INSERT INTO grid VALUES (17, 5, 2, 'k17')
+
+statement ok
+INSERT INTO grid VALUES (18, 0, 5, 'k18')
+
+statement ok
+INSERT INTO grid VALUES (19, 1, 1, 'k19')
+
+statement ok
+INSERT INTO grid VALUES (20, 2, 4, 'k20')
+
+statement ok
+INSERT INTO grid VALUES (21, 3, 0, 'k21')
+
+statement ok
+INSERT INTO grid VALUES (22, 4, 3, 'k22')
+
+statement ok
+INSERT INTO grid VALUES (23, 5, 6, 'k23')
+
+statement ok
+INSERT INTO grid VALUES (24, 0, 2, 'k24')
+
+statement ok
+INSERT INTO grid VALUES (25, 1, 5, 'k25')
+
+statement ok
+INSERT INTO grid VALUES (26, 2, 1, 'k26')
+
+statement ok
+INSERT INTO grid VALUES (27, 3, 4, 'k27')
+
+statement ok
+INSERT INTO grid VALUES (28, 4, 0, 'k28')
+
+statement ok
+INSERT INTO grid VALUES (29, 5, 3, 'k29')
+
+statement ok
+INSERT INTO grid VALUES (30, 0, 6, 'k30')
+
+query I nosort
+SELECT k FROM grid WHERE g1 = 0 ORDER BY k
+
+query II nosort
+SELECT k, g2 FROM grid WHERE g1 = 0 AND g2 >= 3 ORDER BY k
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 = 0 AND g2 < 4
+
+query I nosort
+SELECT k FROM grid WHERE g1 = 1 ORDER BY k
+
+query II nosort
+SELECT k, g2 FROM grid WHERE g1 = 1 AND g2 >= 3 ORDER BY k
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 = 1 AND g2 < 4
+
+query I nosort
+SELECT k FROM grid WHERE g1 = 2 ORDER BY k
+
+query II nosort
+SELECT k, g2 FROM grid WHERE g1 = 2 AND g2 >= 3 ORDER BY k
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 = 2 AND g2 < 4
+
+query I nosort
+SELECT k FROM grid WHERE g1 = 3 ORDER BY k
+
+query II nosort
+SELECT k, g2 FROM grid WHERE g1 = 3 AND g2 >= 3 ORDER BY k
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 = 3 AND g2 < 4
+
+query I nosort
+SELECT k FROM grid WHERE g1 = 4 ORDER BY k
+
+query II nosort
+SELECT k, g2 FROM grid WHERE g1 = 4 AND g2 >= 3 ORDER BY k
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 = 4 AND g2 < 4
+
+query I nosort
+SELECT k FROM grid WHERE g1 = 5 ORDER BY k
+
+query II nosort
+SELECT k, g2 FROM grid WHERE g1 = 5 AND g2 >= 3 ORDER BY k
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 = 5 AND g2 < 4
+
+query I nosort
+SELECT k FROM grid WHERE g3 = 'k01'
+
+query I nosort
+SELECT k FROM grid WHERE g3 = 'k05'
+
+query I nosort
+SELECT k FROM grid WHERE g3 = 'k10'
+
+query I nosort
+SELECT k FROM grid WHERE g3 = 'k15'
+
+query I nosort
+SELECT k FROM grid WHERE g3 = 'k20'
+
+query I nosort
+SELECT k FROM grid WHERE g3 = 'k25'
+
+query I nosort
+SELECT k FROM grid WHERE g3 = 'k30'
+
+query I nosort
+SELECT k FROM grid WHERE g3 = 'k99'
+
+statement ok
+UPDATE grid SET g1 = 2 WHERE k = 1
+
+statement ok
+UPDATE grid SET g1 = 3 WHERE k = 2
+
+statement ok
+UPDATE grid SET g1 = 4 WHERE k = 3
+
+statement ok
+UPDATE grid SET g1 = 5 WHERE k = 4
+
+statement ok
+UPDATE grid SET g1 = 0 WHERE k = 5
+
+statement ok
+UPDATE grid SET g1 = 1 WHERE k = 6
+
+statement ok
+UPDATE grid SET g1 = 2 WHERE k = 7
+
+statement ok
+UPDATE grid SET g1 = 3 WHERE k = 8
+
+statement ok
+UPDATE grid SET g1 = 4 WHERE k = 9
+
+statement ok
+UPDATE grid SET g1 = 5 WHERE k = 10
+
+statement ok
+UPDATE grid SET g1 = 0 WHERE k = 11
+
+statement ok
+UPDATE grid SET g1 = 1 WHERE k = 12
+
+statement ok
+UPDATE grid SET g1 = 2 WHERE k = 13
+
+statement ok
+UPDATE grid SET g1 = 3 WHERE k = 14
+
+statement ok
+UPDATE grid SET g1 = 4 WHERE k = 15
+
+query I nosort
+SELECT k FROM grid WHERE g1 = 0 ORDER BY k
+
+query I nosort
+SELECT k FROM grid WHERE g1 = 1 ORDER BY k
+
+query I nosort
+SELECT k FROM grid WHERE g1 = 2 ORDER BY k
+
+query I nosort
+SELECT k FROM grid WHERE g1 = 3 ORDER BY k
+
+query I nosort
+SELECT k FROM grid WHERE g1 = 4 ORDER BY k
+
+query I nosort
+SELECT k FROM grid WHERE g1 = 5 ORDER BY k
+
+statement ok
+DELETE FROM grid WHERE k = 3
+
+statement ok
+DELETE FROM grid WHERE k = 6
+
+statement ok
+DELETE FROM grid WHERE k = 9
+
+statement ok
+DELETE FROM grid WHERE k = 12
+
+statement ok
+DELETE FROM grid WHERE k = 15
+
+statement ok
+DELETE FROM grid WHERE k = 18
+
+statement ok
+DELETE FROM grid WHERE k = 21
+
+statement ok
+DELETE FROM grid WHERE k = 24
+
+statement ok
+DELETE FROM grid WHERE k = 27
+
+statement ok
+DELETE FROM grid WHERE k = 30
+
+query I nosort
+SELECT COUNT(*) FROM grid
+
+query I nosort
+SELECT k FROM grid WHERE g1 = 0 ORDER BY k
+
+query I nosort
+SELECT k FROM grid WHERE g1 = 1 ORDER BY k
+
+query I nosort
+SELECT k FROM grid WHERE g1 = 2 ORDER BY k
+
+query I nosort
+SELECT k FROM grid WHERE g1 = 3 ORDER BY k
+
+query I nosort
+SELECT k FROM grid WHERE g1 = 4 ORDER BY k
+
+query I nosort
+SELECT k FROM grid WHERE g1 = 5 ORDER BY k
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g3 = 'k03'
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g3 = 'k06'
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g3 = 'k09'
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g3 = 'k12'
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g3 = 'k15'
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 <= -2
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 > -2
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 <= -1
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 > -1
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 <= 0
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 > 0
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 <= 1
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 > 1
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 <= 2
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 > 2
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 <= 3
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 > 3
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 <= 4
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 > 4
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 <= 5
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 > 5
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 <= 6
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 > 6
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 <= 7
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g1 > 7
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g2 = 0
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g2 >= 0
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g2 = 1
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g2 >= 1
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g2 = 2
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g2 >= 2
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g2 = 3
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g2 >= 3
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g2 = 4
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g2 >= 4
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g2 = 5
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g2 >= 5
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g2 = 6
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g2 >= 6
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g2 = 7
+
+query I nosort
+SELECT COUNT(*) FROM grid WHERE g2 >= 7

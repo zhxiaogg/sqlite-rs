@@ -1,0 +1,905 @@
+# Views, nested views, JOIN/GROUP BY views, UNION/UNION ALL/INTERSECT/EXCEPT, errors
+#
+
+# Base tables
+
+statement ok
+CREATE TABLE t1 (id INTEGER PRIMARY KEY, a INTEGER, b TEXT)
+
+statement ok
+CREATE TABLE t2 (id INTEGER PRIMARY KEY, a INTEGER, b TEXT)
+
+statement ok
+CREATE TABLE t3 (id INTEGER PRIMARY KEY, a INTEGER, b TEXT)
+
+statement ok
+CREATE TABLE meta (b TEXT PRIMARY KEY, tag TEXT)
+
+statement ok
+INSERT INTO t1 VALUES (1, 10, 'x')
+
+statement ok
+INSERT INTO t1 VALUES (2, 20, 'y')
+
+statement ok
+INSERT INTO t1 VALUES (3, 10, 'x')
+
+statement ok
+INSERT INTO t1 VALUES (4, 30, 'z')
+
+statement ok
+INSERT INTO t1 VALUES (5, NULL, 'w')
+
+statement ok
+INSERT INTO t1 VALUES (6, 40, 'x')
+
+statement ok
+INSERT INTO t2 VALUES (1, 20, 'y')
+
+statement ok
+INSERT INTO t2 VALUES (2, 30, 'z')
+
+statement ok
+INSERT INTO t2 VALUES (3, 50, 'v')
+
+statement ok
+INSERT INTO t2 VALUES (4, 20, 'y')
+
+statement ok
+INSERT INTO t2 VALUES (5, NULL, 'w')
+
+statement ok
+INSERT INTO t2 VALUES (6, 60, 'u')
+
+statement ok
+INSERT INTO t3 VALUES (1, 10, 'x')
+
+statement ok
+INSERT INTO t3 VALUES (2, 50, 'v')
+
+statement ok
+INSERT INTO t3 VALUES (3, 70, 't')
+
+statement ok
+INSERT INTO t3 VALUES (4, 30, 'z')
+
+statement ok
+INSERT INTO meta VALUES ('x', 't1')
+
+statement ok
+INSERT INTO meta VALUES ('y', 't2')
+
+statement ok
+INSERT INTO meta VALUES ('z', 't3')
+
+statement ok
+INSERT INTO meta VALUES ('w', 't4')
+
+# CREATE VIEW, IF NOT EXISTS, explicit column list, nested views
+
+statement ok
+CREATE VIEW v1 AS SELECT id, a, b FROM t1 WHERE a IS NOT NULL
+
+statement ok
+CREATE VIEW IF NOT EXISTS v1 AS SELECT id, a, b FROM t1
+
+statement ok
+CREATE VIEW v2(x, y) AS SELECT a, b FROM t2
+
+statement ok
+CREATE VIEW v1_hi AS SELECT id, a, b FROM v1 WHERE a >= 20
+
+statement ok
+CREATE VIEW v1_hi_doubled(id, dbl, label) AS SELECT id, a * 2, UPPER(b) FROM v1_hi
+
+statement ok
+CREATE VIEW v_join AS SELECT v1.id, v1.a, v1.b, m.tag FROM v1 JOIN meta m ON v1.b = m.b
+
+statement ok
+CREATE VIEW v_left AS SELECT t1.id, t1.b, m.tag FROM t1 LEFT JOIN meta m ON t1.b = m.b
+
+statement ok
+CREATE VIEW v_grp(b, cnt, sum_a) AS SELECT b, COUNT(*), SUM(a) FROM t1 GROUP BY b
+
+statement ok
+CREATE VIEW v_grp_hi AS SELECT b, cnt, sum_a FROM v_grp WHERE cnt >= 2
+
+statement ok
+CREATE VIEW v_union AS SELECT a, b FROM t1 UNION SELECT a, b FROM t2
+
+statement ok
+CREATE VIEW v_uall AS SELECT a, b FROM t1 UNION ALL SELECT a, b FROM t2
+
+statement ok
+CREATE VIEW v_inter AS SELECT a, b FROM t1 INTERSECT SELECT a, b FROM t2
+
+statement ok
+CREATE VIEW v_exc AS SELECT a, b FROM t1 EXCEPT SELECT a, b FROM t2
+
+# Queries over views and nested views
+
+query IIT nosort
+SELECT id, a, b FROM v1 ORDER BY id
+
+query IT nosort
+SELECT x, y FROM v2 ORDER BY x NULLS FIRST, y
+
+query IIT nosort
+SELECT id, a, b FROM v1_hi ORDER BY id
+
+query IIT nosort
+SELECT id, dbl, label FROM v1_hi_doubled ORDER BY id
+
+query IITT nosort
+SELECT id, a, b, tag FROM v_join ORDER BY id
+
+query ITT nosort
+SELECT id, b, tag FROM v_left ORDER BY id
+
+query TII nosort
+SELECT b, cnt, sum_a FROM v_grp ORDER BY b
+
+query TII nosort
+SELECT b, cnt, sum_a FROM v_grp_hi ORDER BY b
+
+query IT nosort
+SELECT a, b FROM v_union ORDER BY a NULLS FIRST, b
+
+query IT nosort
+SELECT a, b FROM v_uall ORDER BY a NULLS FIRST, b
+
+query IT nosort
+SELECT a, b FROM v_inter ORDER BY a NULLS FIRST, b
+
+query IT nosort
+SELECT a, b FROM v_exc ORDER BY a NULLS FIRST, b
+
+query I nosort
+SELECT COUNT(*) FROM v1
+
+query I nosort
+SELECT COUNT(*) FROM v2
+
+query I nosort
+SELECT COUNT(*) FROM v1_hi
+
+query I nosort
+SELECT COUNT(*) FROM v_union
+
+query I nosort
+SELECT COUNT(*) FROM v_uall
+
+query I nosort
+SELECT COUNT(*) FROM v_inter
+
+query I nosort
+SELECT COUNT(*) FROM v_exc
+
+query I nosort
+SELECT SUM(a) FROM v1
+
+query I nosort
+SELECT SUM(x) FROM v2
+
+query I nosort
+SELECT SUM(dbl) FROM v1_hi_doubled
+
+query I nosort
+SELECT SUM(cnt) FROM v_grp
+
+# Views reflect underlying table mutations
+
+statement ok
+INSERT INTO t1 VALUES (7, 50, 'y')
+
+query I nosort
+SELECT COUNT(*) FROM v1
+
+query I nosort
+SELECT COUNT(*) FROM v1_hi
+
+query TII nosort
+SELECT b, cnt, sum_a FROM v_grp ORDER BY b
+
+query I nosort
+SELECT COUNT(*) FROM v_inter
+
+statement ok
+UPDATE t1 SET a = 25 WHERE id = 1
+
+query IIT nosort
+SELECT id, a, b FROM v1_hi ORDER BY id
+
+statement ok
+DELETE FROM t1 WHERE id = 7
+
+query I nosort
+SELECT COUNT(*) FROM v1
+
+query TII nosort
+SELECT b, cnt, sum_a FROM v_grp ORDER BY b
+
+# Compound operators: UNION, UNION ALL, INTERSECT, EXCEPT
+
+query IT rowsort
+SELECT a, b FROM t1 UNION SELECT a, b FROM t2
+
+query I rowsort
+SELECT a FROM t1 UNION SELECT a FROM t2
+
+query T rowsort
+SELECT b FROM t1 UNION SELECT b FROM t2
+
+query IT rowsort
+SELECT a, b FROM t2 UNION SELECT a, b FROM t1
+
+query I rowsort
+SELECT a FROM t2 UNION SELECT a FROM t1
+
+query T rowsort
+SELECT b FROM t2 UNION SELECT b FROM t1
+
+query IT rowsort
+SELECT a, b FROM t1 UNION SELECT a, b FROM t3
+
+query I rowsort
+SELECT a FROM t1 UNION SELECT a FROM t3
+
+query T rowsort
+SELECT b FROM t1 UNION SELECT b FROM t3
+
+query IT rowsort
+SELECT a, b FROM t3 UNION SELECT a, b FROM t1
+
+query I rowsort
+SELECT a FROM t3 UNION SELECT a FROM t1
+
+query T rowsort
+SELECT b FROM t3 UNION SELECT b FROM t1
+
+query IT rowsort
+SELECT a, b FROM t2 UNION SELECT a, b FROM t3
+
+query I rowsort
+SELECT a FROM t2 UNION SELECT a FROM t3
+
+query T rowsort
+SELECT b FROM t2 UNION SELECT b FROM t3
+
+query IT rowsort
+SELECT a, b FROM t3 UNION SELECT a, b FROM t2
+
+query I rowsort
+SELECT a FROM t3 UNION SELECT a FROM t2
+
+query T rowsort
+SELECT b FROM t3 UNION SELECT b FROM t2
+
+query IT rowsort
+SELECT a, b FROM t1 UNION ALL SELECT a, b FROM t2
+
+query I rowsort
+SELECT a FROM t1 UNION ALL SELECT a FROM t2
+
+query T rowsort
+SELECT b FROM t1 UNION ALL SELECT b FROM t2
+
+query IT rowsort
+SELECT a, b FROM t2 UNION ALL SELECT a, b FROM t1
+
+query I rowsort
+SELECT a FROM t2 UNION ALL SELECT a FROM t1
+
+query T rowsort
+SELECT b FROM t2 UNION ALL SELECT b FROM t1
+
+query IT rowsort
+SELECT a, b FROM t1 UNION ALL SELECT a, b FROM t3
+
+query I rowsort
+SELECT a FROM t1 UNION ALL SELECT a FROM t3
+
+query T rowsort
+SELECT b FROM t1 UNION ALL SELECT b FROM t3
+
+query IT rowsort
+SELECT a, b FROM t3 UNION ALL SELECT a, b FROM t1
+
+query I rowsort
+SELECT a FROM t3 UNION ALL SELECT a FROM t1
+
+query T rowsort
+SELECT b FROM t3 UNION ALL SELECT b FROM t1
+
+query IT rowsort
+SELECT a, b FROM t2 UNION ALL SELECT a, b FROM t3
+
+query I rowsort
+SELECT a FROM t2 UNION ALL SELECT a FROM t3
+
+query T rowsort
+SELECT b FROM t2 UNION ALL SELECT b FROM t3
+
+query IT rowsort
+SELECT a, b FROM t3 UNION ALL SELECT a, b FROM t2
+
+query I rowsort
+SELECT a FROM t3 UNION ALL SELECT a FROM t2
+
+query T rowsort
+SELECT b FROM t3 UNION ALL SELECT b FROM t2
+
+query IT rowsort
+SELECT a, b FROM t1 INTERSECT SELECT a, b FROM t2
+
+query I rowsort
+SELECT a FROM t1 INTERSECT SELECT a FROM t2
+
+query T rowsort
+SELECT b FROM t1 INTERSECT SELECT b FROM t2
+
+query IT rowsort
+SELECT a, b FROM t2 INTERSECT SELECT a, b FROM t1
+
+query I rowsort
+SELECT a FROM t2 INTERSECT SELECT a FROM t1
+
+query T rowsort
+SELECT b FROM t2 INTERSECT SELECT b FROM t1
+
+query IT rowsort
+SELECT a, b FROM t1 INTERSECT SELECT a, b FROM t3
+
+query I rowsort
+SELECT a FROM t1 INTERSECT SELECT a FROM t3
+
+query T rowsort
+SELECT b FROM t1 INTERSECT SELECT b FROM t3
+
+query IT rowsort
+SELECT a, b FROM t3 INTERSECT SELECT a, b FROM t1
+
+query I rowsort
+SELECT a FROM t3 INTERSECT SELECT a FROM t1
+
+query T rowsort
+SELECT b FROM t3 INTERSECT SELECT b FROM t1
+
+query IT rowsort
+SELECT a, b FROM t2 INTERSECT SELECT a, b FROM t3
+
+query I rowsort
+SELECT a FROM t2 INTERSECT SELECT a FROM t3
+
+query T rowsort
+SELECT b FROM t2 INTERSECT SELECT b FROM t3
+
+query IT rowsort
+SELECT a, b FROM t3 INTERSECT SELECT a, b FROM t2
+
+query I rowsort
+SELECT a FROM t3 INTERSECT SELECT a FROM t2
+
+query T rowsort
+SELECT b FROM t3 INTERSECT SELECT b FROM t2
+
+query IT rowsort
+SELECT a, b FROM t1 EXCEPT SELECT a, b FROM t2
+
+query I rowsort
+SELECT a FROM t1 EXCEPT SELECT a FROM t2
+
+query T rowsort
+SELECT b FROM t1 EXCEPT SELECT b FROM t2
+
+query IT rowsort
+SELECT a, b FROM t2 EXCEPT SELECT a, b FROM t1
+
+query I rowsort
+SELECT a FROM t2 EXCEPT SELECT a FROM t1
+
+query T rowsort
+SELECT b FROM t2 EXCEPT SELECT b FROM t1
+
+query IT rowsort
+SELECT a, b FROM t1 EXCEPT SELECT a, b FROM t3
+
+query I rowsort
+SELECT a FROM t1 EXCEPT SELECT a FROM t3
+
+query T rowsort
+SELECT b FROM t1 EXCEPT SELECT b FROM t3
+
+query IT rowsort
+SELECT a, b FROM t3 EXCEPT SELECT a, b FROM t1
+
+query I rowsort
+SELECT a FROM t3 EXCEPT SELECT a FROM t1
+
+query T rowsort
+SELECT b FROM t3 EXCEPT SELECT b FROM t1
+
+query IT rowsort
+SELECT a, b FROM t2 EXCEPT SELECT a, b FROM t3
+
+query I rowsort
+SELECT a FROM t2 EXCEPT SELECT a FROM t3
+
+query T rowsort
+SELECT b FROM t2 EXCEPT SELECT b FROM t3
+
+query IT rowsort
+SELECT a, b FROM t3 EXCEPT SELECT a, b FROM t2
+
+query I rowsort
+SELECT a FROM t3 EXCEPT SELECT a FROM t2
+
+query T rowsort
+SELECT b FROM t3 EXCEPT SELECT b FROM t2
+
+# Compound queries with ORDER BY, LIMIT, OFFSET
+
+query IT nosort
+SELECT a, b FROM t1 UNION SELECT a, b FROM t2 ORDER BY a ASC NULLS FIRST, b ASC
+
+query IT nosort
+SELECT a, b FROM t1 UNION SELECT a, b FROM t2 ORDER BY a DESC NULLS LAST, b DESC LIMIT 3
+
+query IT nosort
+SELECT a, b FROM t1 UNION SELECT a, b FROM t2 ORDER BY 1 ASC NULLS FIRST, 2 ASC LIMIT 2 OFFSET 1
+
+query I nosort
+SELECT a FROM t1 UNION SELECT a FROM t3 ORDER BY a ASC NULLS FIRST LIMIT 4
+
+query IT nosort
+SELECT a, b FROM t1 UNION ALL SELECT a, b FROM t2 ORDER BY a ASC NULLS FIRST, b ASC
+
+query IT nosort
+SELECT a, b FROM t1 UNION ALL SELECT a, b FROM t2 ORDER BY a DESC NULLS LAST, b DESC LIMIT 3
+
+query IT nosort
+SELECT a, b FROM t1 UNION ALL SELECT a, b FROM t2 ORDER BY 1 ASC NULLS FIRST, 2 ASC LIMIT 2 OFFSET 1
+
+query I nosort
+SELECT a FROM t1 UNION ALL SELECT a FROM t3 ORDER BY a ASC NULLS FIRST LIMIT 4
+
+query IT nosort
+SELECT a, b FROM t1 INTERSECT SELECT a, b FROM t2 ORDER BY a ASC NULLS FIRST, b ASC
+
+query IT nosort
+SELECT a, b FROM t1 INTERSECT SELECT a, b FROM t2 ORDER BY a DESC NULLS LAST, b DESC LIMIT 3
+
+query IT nosort
+SELECT a, b FROM t1 INTERSECT SELECT a, b FROM t2 ORDER BY 1 ASC NULLS FIRST, 2 ASC LIMIT 2 OFFSET 1
+
+query I nosort
+SELECT a FROM t1 INTERSECT SELECT a FROM t3 ORDER BY a ASC NULLS FIRST LIMIT 4
+
+query IT nosort
+SELECT a, b FROM t1 EXCEPT SELECT a, b FROM t2 ORDER BY a ASC NULLS FIRST, b ASC
+
+query IT nosort
+SELECT a, b FROM t1 EXCEPT SELECT a, b FROM t2 ORDER BY a DESC NULLS LAST, b DESC LIMIT 3
+
+query IT nosort
+SELECT a, b FROM t1 EXCEPT SELECT a, b FROM t2 ORDER BY 1 ASC NULLS FIRST, 2 ASC LIMIT 2 OFFSET 1
+
+query I nosort
+SELECT a FROM t1 EXCEPT SELECT a FROM t3 ORDER BY a ASC NULLS FIRST LIMIT 4
+
+# Chained 3-way compounds
+
+query IT rowsort
+SELECT a, b FROM t1 UNION SELECT a, b FROM t2 UNION SELECT a, b FROM t3
+
+query I nosort
+SELECT a FROM t1 UNION SELECT a FROM t2 UNION SELECT a FROM t3 ORDER BY a ASC NULLS FIRST
+
+query IT nosort
+SELECT a, b FROM t1 UNION SELECT a, b FROM t2 UNION SELECT a, b FROM t3 ORDER BY a ASC NULLS FIRST, b ASC LIMIT 5
+
+query IT rowsort
+SELECT a, b FROM t1 UNION ALL SELECT a, b FROM t2 UNION ALL SELECT a, b FROM t3
+
+query I nosort
+SELECT a FROM t1 UNION ALL SELECT a FROM t2 UNION ALL SELECT a FROM t3 ORDER BY a ASC NULLS FIRST
+
+query IT nosort
+SELECT a, b FROM t1 UNION ALL SELECT a, b FROM t2 UNION ALL SELECT a, b FROM t3 ORDER BY a ASC NULLS FIRST, b ASC LIMIT 5
+
+query IT rowsort
+SELECT a, b FROM t1 UNION SELECT a, b FROM t2 INTERSECT SELECT a, b FROM t3
+
+query I nosort
+SELECT a FROM t1 UNION SELECT a FROM t2 INTERSECT SELECT a FROM t3 ORDER BY a ASC NULLS FIRST
+
+query IT nosort
+SELECT a, b FROM t1 UNION SELECT a, b FROM t2 INTERSECT SELECT a, b FROM t3 ORDER BY a ASC NULLS FIRST, b ASC LIMIT 5
+
+query IT rowsort
+SELECT a, b FROM t1 UNION SELECT a, b FROM t2 EXCEPT SELECT a, b FROM t3
+
+query I nosort
+SELECT a FROM t1 UNION SELECT a FROM t2 EXCEPT SELECT a FROM t3 ORDER BY a ASC NULLS FIRST
+
+query IT nosort
+SELECT a, b FROM t1 UNION SELECT a, b FROM t2 EXCEPT SELECT a, b FROM t3 ORDER BY a ASC NULLS FIRST, b ASC LIMIT 5
+
+query IT rowsort
+SELECT a, b FROM t1 EXCEPT SELECT a, b FROM t2 UNION SELECT a, b FROM t3
+
+query I nosort
+SELECT a FROM t1 EXCEPT SELECT a FROM t2 UNION SELECT a FROM t3 ORDER BY a ASC NULLS FIRST
+
+query IT nosort
+SELECT a, b FROM t1 EXCEPT SELECT a, b FROM t2 UNION SELECT a, b FROM t3 ORDER BY a ASC NULLS FIRST, b ASC LIMIT 5
+
+query IT rowsort
+SELECT a, b FROM t1 INTERSECT SELECT a, b FROM t2 UNION SELECT a, b FROM t3
+
+query I nosort
+SELECT a FROM t1 INTERSECT SELECT a FROM t2 UNION SELECT a FROM t3 ORDER BY a ASC NULLS FIRST
+
+query IT nosort
+SELECT a, b FROM t1 INTERSECT SELECT a, b FROM t2 UNION SELECT a, b FROM t3 ORDER BY a ASC NULLS FIRST, b ASC LIMIT 5
+
+query IT rowsort
+SELECT a, b FROM t1 EXCEPT SELECT a, b FROM t2 EXCEPT SELECT a, b FROM t3
+
+query I nosort
+SELECT a FROM t1 EXCEPT SELECT a FROM t2 EXCEPT SELECT a FROM t3 ORDER BY a ASC NULLS FIRST
+
+query IT nosort
+SELECT a, b FROM t1 EXCEPT SELECT a, b FROM t2 EXCEPT SELECT a, b FROM t3 ORDER BY a ASC NULLS FIRST, b ASC LIMIT 5
+
+query IT rowsort
+SELECT a, b FROM t1 UNION ALL SELECT a, b FROM t2 INTERSECT SELECT a, b FROM t3
+
+query I nosort
+SELECT a FROM t1 UNION ALL SELECT a FROM t2 INTERSECT SELECT a FROM t3 ORDER BY a ASC NULLS FIRST
+
+query IT nosort
+SELECT a, b FROM t1 UNION ALL SELECT a, b FROM t2 INTERSECT SELECT a, b FROM t3 ORDER BY a ASC NULLS FIRST, b ASC LIMIT 5
+
+query IT rowsort
+SELECT a, b FROM t1 UNION ALL SELECT a, b FROM t2 EXCEPT SELECT a, b FROM t3
+
+query I nosort
+SELECT a FROM t1 UNION ALL SELECT a FROM t2 EXCEPT SELECT a FROM t3 ORDER BY a ASC NULLS FIRST
+
+query IT nosort
+SELECT a, b FROM t1 UNION ALL SELECT a, b FROM t2 EXCEPT SELECT a, b FROM t3 ORDER BY a ASC NULLS FIRST, b ASC LIMIT 5
+
+query IT rowsort
+SELECT a, b FROM t1 INTERSECT SELECT a, b FROM t2 INTERSECT SELECT a, b FROM t3
+
+query I nosort
+SELECT a FROM t1 INTERSECT SELECT a FROM t2 INTERSECT SELECT a FROM t3 ORDER BY a ASC NULLS FIRST
+
+query IT nosort
+SELECT a, b FROM t1 INTERSECT SELECT a, b FROM t2 INTERSECT SELECT a, b FROM t3 ORDER BY a ASC NULLS FIRST, b ASC LIMIT 5
+
+query IT rowsort
+SELECT a, b FROM t1 INTERSECT SELECT a, b FROM t2 EXCEPT SELECT a, b FROM t3
+
+query I nosort
+SELECT a FROM t1 INTERSECT SELECT a FROM t2 EXCEPT SELECT a FROM t3 ORDER BY a ASC NULLS FIRST
+
+query IT nosort
+SELECT a, b FROM t1 INTERSECT SELECT a, b FROM t2 EXCEPT SELECT a, b FROM t3 ORDER BY a ASC NULLS FIRST, b ASC LIMIT 5
+
+query IT rowsort
+SELECT a, b FROM t2 UNION SELECT a, b FROM t3 EXCEPT SELECT a, b FROM t1
+
+query I nosort
+SELECT a FROM t2 UNION SELECT a FROM t3 EXCEPT SELECT a FROM t1 ORDER BY a ASC NULLS FIRST
+
+query IT nosort
+SELECT a, b FROM t2 UNION SELECT a, b FROM t3 EXCEPT SELECT a, b FROM t1 ORDER BY a ASC NULLS FIRST, b ASC LIMIT 5
+
+query IT rowsort
+SELECT a, b FROM t3 UNION SELECT a, b FROM t1 INTERSECT SELECT a, b FROM t2
+
+query I nosort
+SELECT a FROM t3 UNION SELECT a FROM t1 INTERSECT SELECT a FROM t2 ORDER BY a ASC NULLS FIRST
+
+query IT nosort
+SELECT a, b FROM t3 UNION SELECT a, b FROM t1 INTERSECT SELECT a, b FROM t2 ORDER BY a ASC NULLS FIRST, b ASC LIMIT 5
+
+query IT rowsort
+SELECT a, b FROM t2 EXCEPT SELECT a, b FROM t3 UNION ALL SELECT a, b FROM t1
+
+query I nosort
+SELECT a FROM t2 EXCEPT SELECT a FROM t3 UNION ALL SELECT a FROM t1 ORDER BY a ASC NULLS FIRST
+
+query IT nosort
+SELECT a, b FROM t2 EXCEPT SELECT a, b FROM t3 UNION ALL SELECT a, b FROM t1 ORDER BY a ASC NULLS FIRST, b ASC LIMIT 5
+
+# Compound SELECT with literals and NULLs
+
+query I nosort
+SELECT 1 UNION SELECT 1 UNION SELECT 2 ORDER BY 1
+
+query I nosort
+SELECT 1 UNION ALL SELECT 1 UNION ALL SELECT 2 ORDER BY 1
+
+query I nosort
+SELECT NULL UNION SELECT NULL ORDER BY 1
+
+query I nosort
+SELECT NULL UNION ALL SELECT NULL ORDER BY 1
+
+query I nosort
+SELECT NULL INTERSECT SELECT NULL
+
+query I nosort
+SELECT NULL EXCEPT SELECT NULL
+
+query I nosort
+SELECT 1 UNION SELECT NULL UNION SELECT 2 ORDER BY 1 NULLS FIRST
+
+query T nosort
+SELECT 1 UNION SELECT '1' ORDER BY 1
+
+query T nosort
+SELECT 1 INTERSECT SELECT '1'
+
+query T nosort
+SELECT 1 EXCEPT SELECT '1'
+
+query I nosort
+SELECT 1 INTERSECT SELECT 1.0
+
+query I nosort
+SELECT 1 EXCEPT SELECT 1.0
+
+query I nosort
+SELECT 1 UNION SELECT 2 UNION SELECT 3 EXCEPT SELECT 2 ORDER BY 1
+
+query IT nosort
+SELECT 1 AS x, 'a' AS y UNION SELECT 2, 'b' ORDER BY x DESC
+
+# Compounds referencing views and joins
+
+query IT rowsort
+SELECT a, b FROM v1 UNION SELECT x, y FROM v2
+
+query IT nosort
+SELECT a, b FROM v1 UNION SELECT x, y FROM v2 ORDER BY a ASC NULLS FIRST, b ASC
+
+query T rowsort
+SELECT b FROM v_join UNION SELECT b FROM v_grp_hi
+
+query IT rowsort
+SELECT a, b FROM v1 UNION ALL SELECT x, y FROM v2
+
+query IT nosort
+SELECT a, b FROM v1 UNION ALL SELECT x, y FROM v2 ORDER BY a ASC NULLS FIRST, b ASC
+
+query T rowsort
+SELECT b FROM v_join UNION ALL SELECT b FROM v_grp_hi
+
+query IT rowsort
+SELECT a, b FROM v1 INTERSECT SELECT x, y FROM v2
+
+query IT nosort
+SELECT a, b FROM v1 INTERSECT SELECT x, y FROM v2 ORDER BY a ASC NULLS FIRST, b ASC
+
+query T rowsort
+SELECT b FROM v_join INTERSECT SELECT b FROM v_grp_hi
+
+query IT rowsort
+SELECT a, b FROM v1 EXCEPT SELECT x, y FROM v2
+
+query IT nosort
+SELECT a, b FROM v1 EXCEPT SELECT x, y FROM v2 ORDER BY a ASC NULLS FIRST, b ASC
+
+query T rowsort
+SELECT b FROM v_join EXCEPT SELECT b FROM v_grp_hi
+
+# Filtering over compound derived tables
+
+query IT nosort
+SELECT a, b FROM (SELECT a, b FROM t1 UNION SELECT a, b FROM t2) WHERE a >= 10 ORDER BY a, b
+
+query I nosort
+SELECT COUNT(*) FROM (SELECT a, b FROM t1 UNION ALL SELECT a, b FROM t2) WHERE a >= 10
+
+query IT nosort
+SELECT a, b FROM (SELECT a, b FROM t1 EXCEPT SELECT a, b FROM t2) WHERE a >= 10 ORDER BY a, b
+
+query IT nosort
+SELECT a, b FROM (SELECT a, b FROM t1 UNION SELECT a, b FROM t2) WHERE a >= 20 ORDER BY a, b
+
+query I nosort
+SELECT COUNT(*) FROM (SELECT a, b FROM t1 UNION ALL SELECT a, b FROM t2) WHERE a >= 20
+
+query IT nosort
+SELECT a, b FROM (SELECT a, b FROM t1 EXCEPT SELECT a, b FROM t2) WHERE a >= 20 ORDER BY a, b
+
+query IT nosort
+SELECT a, b FROM (SELECT a, b FROM t1 UNION SELECT a, b FROM t2) WHERE a >= 30 ORDER BY a, b
+
+query I nosort
+SELECT COUNT(*) FROM (SELECT a, b FROM t1 UNION ALL SELECT a, b FROM t2) WHERE a >= 30
+
+query IT nosort
+SELECT a, b FROM (SELECT a, b FROM t1 EXCEPT SELECT a, b FROM t2) WHERE a >= 30 ORDER BY a, b
+
+query IT nosort
+SELECT a, b FROM (SELECT a, b FROM t1 UNION SELECT a, b FROM t2) WHERE a >= 40 ORDER BY a, b
+
+query I nosort
+SELECT COUNT(*) FROM (SELECT a, b FROM t1 UNION ALL SELECT a, b FROM t2) WHERE a >= 40
+
+query IT nosort
+SELECT a, b FROM (SELECT a, b FROM t1 EXCEPT SELECT a, b FROM t2) WHERE a >= 40 ORDER BY a, b
+
+# View and compound error cases
+
+statement error
+CREATE VIEW v1 AS SELECT 1
+
+statement error
+DROP VIEW no_such_view
+
+statement ok
+DROP VIEW IF EXISTS no_such_view
+
+statement error
+SELECT a, b FROM t1 UNION SELECT a FROM t2
+
+statement error
+SELECT a, b FROM t1 UNION ALL SELECT a FROM t2
+
+statement error
+SELECT a, b FROM t1 INTERSECT SELECT a FROM t2
+
+statement error
+SELECT a, b FROM t1 EXCEPT SELECT a FROM t2
+
+statement error
+SELECT 1, 2 UNION SELECT 3
+
+statement error
+SELECT 1 UNION SELECT 2, 3
+
+statement error
+SELECT a FROM t1 UNION SELECT a FROM t2 ORDER BY nonexistent
+
+statement error
+SELECT * FROM no_such_view
+
+statement error
+SELECT a FROM t1 UNION SELECT a FROM t2 ORDER BY 3
+
+statement error
+INSERT INTO v1 VALUES (99, 1, 'z')
+
+statement error
+UPDATE v1 SET a = 0
+
+statement error
+DELETE FROM v1
+
+statement error
+CREATE TABLE v1 (id INTEGER)
+
+# DROP VIEW cleanup and re-creation
+
+statement ok
+DROP VIEW v1_hi_doubled
+
+statement error
+DROP VIEW v1_hi_doubled
+
+statement ok
+DROP VIEW IF EXISTS v1_hi_doubled
+
+statement ok
+DROP VIEW v1_hi
+
+statement error
+DROP VIEW v1_hi
+
+statement ok
+DROP VIEW IF EXISTS v1_hi
+
+statement ok
+DROP VIEW v_join
+
+statement error
+DROP VIEW v_join
+
+statement ok
+DROP VIEW IF EXISTS v_join
+
+statement ok
+DROP VIEW v_left
+
+statement error
+DROP VIEW v_left
+
+statement ok
+DROP VIEW IF EXISTS v_left
+
+statement ok
+DROP VIEW v_grp_hi
+
+statement error
+DROP VIEW v_grp_hi
+
+statement ok
+DROP VIEW IF EXISTS v_grp_hi
+
+statement ok
+DROP VIEW v_grp
+
+statement error
+DROP VIEW v_grp
+
+statement ok
+DROP VIEW IF EXISTS v_grp
+
+statement ok
+DROP VIEW v_union
+
+statement error
+DROP VIEW v_union
+
+statement ok
+DROP VIEW IF EXISTS v_union
+
+statement ok
+DROP VIEW v_uall
+
+statement error
+DROP VIEW v_uall
+
+statement ok
+DROP VIEW IF EXISTS v_uall
+
+statement ok
+DROP VIEW v_inter
+
+statement error
+DROP VIEW v_inter
+
+statement ok
+DROP VIEW IF EXISTS v_inter
+
+statement ok
+DROP VIEW v_exc
+
+statement error
+DROP VIEW v_exc
+
+statement ok
+DROP VIEW IF EXISTS v_exc
+
+statement ok
+DROP VIEW v2
+
+statement error
+DROP VIEW v2
+
+statement ok
+DROP VIEW IF EXISTS v2
+
+statement ok
+DROP VIEW v1
+
+statement error
+DROP VIEW v1
+
+statement ok
+DROP VIEW IF EXISTS v1
+
+statement ok
+CREATE VIEW v_final AS SELECT id, a FROM t1 WHERE a IS NOT NULL
+
+query II nosort
+SELECT id, a FROM v_final ORDER BY id
+
+statement ok
+DROP VIEW v_final

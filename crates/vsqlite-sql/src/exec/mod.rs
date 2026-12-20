@@ -422,6 +422,10 @@ pub fn resolve_subqueries_in_expr<S: BTreePageStore>(
             affinity: *affinity,
             target_type: target_type.clone(),
         }),
+        BoundExpr::AffinityCoerce { expr, affinity } => Ok(BoundExpr::AffinityCoerce {
+            expr: Box::new(resolve_subqueries_in_expr(expr, store, params)?),
+            affinity: *affinity,
+        }),
         BoundExpr::FunctionCall {
             name,
             args,
