@@ -6,10 +6,13 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 #[cfg(any(test, feature = "std"))]
 extern crate std;
 
 pub mod header;
+pub mod pager;
 pub mod varint;
 pub mod vfs;
 pub mod wal_codec;
@@ -18,6 +21,7 @@ pub use header::{
     decode_header, encode_header, is_valid_header, DatabaseHeader, MIN_USABLE_PAGE_SIZE,
     SQLITE_HEADER_SIZE,
 };
+pub use pager::{PageCache, PageNo, PageSlot, PageSlotId, Pager, PagerError, TxMode};
 pub use varint::{decode_varint, encode_varint};
 pub use vfs::IoError;
 pub use wal_codec::{
