@@ -17,7 +17,7 @@ use crate::exec::index::{build_index_key_values, encode_index_key, find_unique_c
 use crate::exec::{decode_table_row, encode_table_row, execute_plan, resolve_subqueries_in_expr};
 use crate::expr::{eval_expr, RowContext};
 use crate::plan::plan_select;
-use crate::value::{TriBool, Value};
+use crate::value::{sql_eq, TriBool, Value};
 use crate::SqlError;
 
 /// Summary returned by DML execution (`INSERT`, `UPDATE`, `DELETE`).
@@ -81,6 +81,67 @@ fn delete_row_and_indexes<S: BTreePageStoreMut>(
     }
     let outcome = delete_table(store, freelist, table_root, rowid)?;
     Ok(outcome.deleted)
+}
+
+/// Checks table-level and column-level `UNIQUE` / non-IPK `PRIMARY KEY` constraints
+/// declared in `CREATE TABLE` (matching SQLite's rule that any `NULL` in the key tuple
+/// never conflicts with another row).
+///
+/// Returns `Ok(true)` if the row should be skipped (`OR IGNORE`), `Ok(false)` to
+/// proceed (after deleting any replaced rows for `OR REPLACE`), or `Err(Constraint)`.
+fn enforce_table_unique_constraints<S: BTreePageStoreMut>(
+    store: &mut S,
+    freelist: &mut FreelistState,
+    table: &BoundTable,
+    table_root: PageNo,
+    skip_rowids: &[i64],
+    values: &[Value],
+    or_action: Option<ConflictAction>,
+) -> Result<bool, SqlError> {
+    if table.unique_constraints.is_empty() {
+        return Ok(false);
+    }
+    // Check if any constraint has all non-NULL values in `values`.
+    let active: Vec<&Vec<usize>> = table
+        .unique_constraints
+        .iter()
+        .filter(|cols| cols.iter().all(|&c| !values[c].is_null()))
+        .collect();
+    if active.is_empty() {
+        return Ok(false);
+    }
+
+    let existing_rows = scan_table(store, table_root, KeyBound::Unbounded, KeyBound::Unbounded)?;
+    let mut conflicts: Vec<i64> = Vec::new();
+    for (existing_rowid, payload) in existing_rows {
+        if skip_rowids.contains(&existing_rowid) {
+            continue;
+        }
+        let row_vals = decode_table_row(table, existing_rowid, &payload)?;
+        let is_conflict = active.iter().any(|cols| {
+            cols.iter()
+                .all(|&c| !row_vals[c].is_null() && sql_eq(&row_vals[c], &values[c]).is_true())
+        });
+        if is_conflict {
+            conflicts.push(existing_rowid);
+        }
+    }
+
+    for conflict_rowid in conflicts {
+        match or_action {
+            Some(ConflictAction::Ignore) => return Ok(true),
+            Some(ConflictAction::Replace) => {
+                delete_row_and_indexes(store, freelist, table, table_root, conflict_rowid)?;
+            }
+            _ => {
+                return Err(SqlError::Constraint(format!(
+                    "UNIQUE constraint failed: table '{}'",
+                    table.name
+                )));
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Checks `UNIQUE` secondary indexes for a candidate `(rowid, values)` row.
@@ -247,8 +308,19 @@ pub fn exec_insert<S: BTreePageStoreMut>(
             }
         }
 
-        // Check UNIQUE secondary indexes before inserting into table or indexes.
+        // Check UNIQUE secondary indexes and table-level UNIQUE/PK constraints before inserting.
         if enforce_unique_indexes(store, freelist, table, root, rowid, &values, stmt.or_action)? {
+            continue;
+        }
+        if enforce_table_unique_constraints(
+            store,
+            freelist,
+            table,
+            root,
+            &[rowid],
+            &values,
+            stmt.or_action,
+        )? {
             continue;
         }
 
@@ -421,6 +493,14 @@ pub fn exec_update<S: BTreePageStoreMut>(
             table,
             root,
             new_rowid,
+            &new_values,
+            stmt.or_action,
+        )? || enforce_table_unique_constraints(
+            store,
+            freelist,
+            table,
+            root,
+            &[new_rowid, old_rowid],
             &new_values,
             stmt.or_action,
         )? {

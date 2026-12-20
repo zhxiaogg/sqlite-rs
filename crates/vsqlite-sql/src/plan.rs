@@ -386,7 +386,8 @@ fn visit_targets<F: FnMut(&ColumnTarget) -> bool>(expr: &BoundExpr, f: &mut F) -
         BoundExpr::Column(t) => f(t),
         BoundExpr::UnaryOp { expr, .. }
         | BoundExpr::IsNull { expr, .. }
-        | BoundExpr::Cast { expr, .. } => visit_targets(expr, f),
+        | BoundExpr::Cast { expr, .. }
+        | BoundExpr::AffinityCoerce { expr, .. } => visit_targets(expr, f),
         BoundExpr::BinaryOp { left, right, .. } => {
             visit_targets(left, f) && visit_targets(right, f)
         }
@@ -540,6 +541,10 @@ fn shift_expr_slots(
             expr: Box::new(shift_expr_slots(expr, slot_shift, table_shift)),
             affinity: *affinity,
             target_type: target_type.clone(),
+        },
+        BoundExpr::AffinityCoerce { expr, affinity } => BoundExpr::AffinityCoerce {
+            expr: Box::new(shift_expr_slots(expr, slot_shift, table_shift)),
+            affinity: *affinity,
         },
         BoundExpr::FunctionCall {
             name,
@@ -837,7 +842,8 @@ fn expr_references_column(expr: &BoundExpr) -> bool {
         BoundExpr::Column(_) => true,
         BoundExpr::UnaryOp { expr, .. }
         | BoundExpr::IsNull { expr, .. }
-        | BoundExpr::Cast { expr, .. } => expr_references_column(expr),
+        | BoundExpr::Cast { expr, .. }
+        | BoundExpr::AffinityCoerce { expr, .. } => expr_references_column(expr),
         BoundExpr::BinaryOp { left, right, .. } => {
             expr_references_column(left) || expr_references_column(right)
         }

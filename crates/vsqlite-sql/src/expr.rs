@@ -196,6 +196,10 @@ pub fn eval_expr(expr: &BoundExpr, ctx: &RowContext<'_>) -> Result<Value, SqlErr
             let v = eval_expr(expr, ctx)?;
             Ok(eval_cast(v, *affinity))
         }
+        BoundExpr::AffinityCoerce { expr, affinity } => {
+            let v = eval_expr(expr, ctx)?;
+            Ok(affinity.apply(v))
+        }
         BoundExpr::FunctionCall {
             name,
             args,
@@ -481,7 +485,10 @@ fn eval_cast(v: Value, affinity: Affinity) -> Value {
             Value::Blob(b) => Value::Blob(b),
             other => Value::Blob(value_to_string(&other).into_bytes()),
         },
-        Affinity::Numeric => Affinity::Numeric.apply(v),
+        Affinity::Numeric => match to_number(&v) {
+            Num::Int(i) => Value::Integer(i),
+            Num::Real(r) => Affinity::Numeric.apply(Value::from_f64(r)),
+        },
     }
 }
 
@@ -862,7 +869,7 @@ fn eval_function(
             let mut start = to_i64(&start_val);
             let mut len = len_val.as_ref().map(to_i64).unwrap_or(total);
             if start < 0 {
-                start = total + start + 1;
+                start = total.saturating_add(start).saturating_add(1);
             } else if start == 0 {
                 start = 1;
                 if len > 0 {
@@ -871,13 +878,15 @@ fn eval_function(
             }
             if len < 0 {
                 // Negative length in SQLite returns characters preceding `start`
-                let end = (start - 1).clamp(0, total) as usize;
-                let begin = (start - 1 + len).clamp(0, total) as usize;
+                let start_idx = start.saturating_sub(1);
+                let end = start_idx.clamp(0, total) as usize;
+                let begin = start_idx.saturating_add(len).clamp(0, total) as usize;
                 let out: String = chars[begin..end].iter().collect();
                 return Ok(Value::Text(out));
             }
-            let begin = (start - 1).clamp(0, total) as usize;
-            let end = ((start - 1).saturating_add(len)).clamp(0, total) as usize;
+            let start_idx = start.saturating_sub(1);
+            let begin = start_idx.clamp(0, total) as usize;
+            let end = start_idx.saturating_add(len).clamp(0, total) as usize;
             let out: String = if begin < end {
                 chars[begin..end].iter().collect()
             } else {

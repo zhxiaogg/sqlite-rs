@@ -1,0 +1,1342 @@
+# DML, constraints, DEFAULT VALUES, OR IGNORE/REPLACE, transactions, statement rollback, DDL in tx, rowid
+#
+
+# Basic CREATE TABLE / DROP TABLE / errors
+
+statement ok
+CREATE TABLE d1 (id INTEGER PRIMARY KEY, name TEXT NOT NULL, score INTEGER DEFAULT 10)
+
+statement error
+CREATE TABLE d1 (id INTEGER)
+
+statement ok
+CREATE TABLE IF NOT EXISTS d1 (id INTEGER)
+
+statement error
+DROP TABLE no_such_table
+
+statement ok
+DROP TABLE IF EXISTS no_such_table
+
+# Single-row and multi-row INSERT
+
+statement ok
+INSERT INTO d1 (id, name, score) VALUES (1, 'alice', 100)
+
+statement ok
+INSERT INTO d1 VALUES (2, 'bob', 90), (3, 'carol', 80), (4, 'dave', 70)
+
+statement ok
+INSERT INTO d1 (id, name) VALUES (5, 'eve')
+
+statement ok
+INSERT INTO d1 (name) VALUES ('frank')
+
+statement ok
+INSERT INTO d1 (name, score) VALUES ('grace', NULL)
+
+query ITI nosort
+SELECT id, name, score FROM d1 ORDER BY id
+
+# DEFAULT VALUES
+
+statement ok
+CREATE TABLE def_t (a INTEGER DEFAULT 42, b TEXT DEFAULT 'hi', c INTEGER)
+
+statement ok
+INSERT INTO def_t DEFAULT VALUES
+
+statement ok
+INSERT INTO def_t DEFAULT VALUES
+
+statement ok
+INSERT INTO def_t DEFAULT VALUES
+
+statement ok
+INSERT INTO def_t DEFAULT VALUES
+
+statement ok
+INSERT INTO def_t DEFAULT VALUES
+
+query ITI nosort
+SELECT rowid, a, b FROM def_t ORDER BY rowid
+
+query I nosort
+SELECT COUNT(*) FROM def_t WHERE c IS NULL
+
+statement error
+INSERT INTO d1 DEFAULT VALUES
+
+# INSERT constraint errors (PK, NOT NULL, column count)
+
+statement error
+INSERT INTO d1 VALUES (1, 'dup', 50)
+
+statement error
+INSERT INTO d1 VALUES (10, NULL, 50)
+
+statement error
+INSERT INTO d1 (id, score) VALUES (10, 50)
+
+statement error
+INSERT INTO d1 VALUES (10, 'short')
+
+statement error
+INSERT INTO d1 VALUES (10, 'long', 1, 2)
+
+statement error
+INSERT INTO d1 (id, badcol) VALUES (10, 'x')
+
+statement error
+INSERT INTO no_such_table VALUES (1)
+
+query I nosort
+SELECT COUNT(*) FROM d1
+
+# INSERT OR IGNORE and INSERT OR REPLACE
+
+statement ok
+INSERT OR IGNORE INTO d1 VALUES (1, 'ignored', 0)
+
+statement ok
+INSERT OR IGNORE INTO d1 VALUES (10, NULL, 0)
+
+statement ok
+INSERT OR IGNORE INTO d1 VALUES (11, 'heidi', 60)
+
+statement ok
+INSERT OR REPLACE INTO d1 VALUES (2, 'bob_new', 95)
+
+statement ok
+INSERT OR REPLACE INTO d1 VALUES (12, 'ivan', 55)
+
+statement error
+INSERT OR REPLACE INTO d1 VALUES (13, NULL, 55)
+
+query ITI nosort
+SELECT id, name, score FROM d1 ORDER BY id
+
+# INSERT INTO ... SELECT ...
+
+statement ok
+CREATE TABLE d2 (id INTEGER PRIMARY KEY, name TEXT, score INTEGER)
+
+statement ok
+INSERT INTO d2 SELECT id, name, score FROM d1 WHERE score >= 80
+
+query ITI nosort
+SELECT id, name, score FROM d2 ORDER BY id
+
+statement ok
+INSERT INTO d2 (id, name, score) SELECT id + 100, UPPER(name), COALESCE(score, 0) + 5 FROM d1
+
+query ITI nosort
+SELECT id, name, score FROM d2 ORDER BY id
+
+statement ok
+INSERT OR IGNORE INTO d2 SELECT id, 'dup', 0 FROM d1
+
+query I nosort
+SELECT COUNT(*) FROM d2
+
+statement ok
+INSERT OR REPLACE INTO d2 SELECT id, 'rep', 1 FROM d1 WHERE id <= 3
+
+query ITI nosort
+SELECT id, name, score FROM d2 WHERE id <= 5 ORDER BY id
+
+statement error
+INSERT INTO d2 SELECT id, name FROM d1
+
+# UPDATE ... SET ... WHERE ...
+
+statement ok
+UPDATE d1 SET score = score + 1 WHERE score >= 50
+
+query II nosort
+SELECT id, score FROM d1 WHERE score >= 50 ORDER BY id
+
+statement ok
+UPDATE d1 SET score = score + 1 WHERE score >= 60
+
+query II nosort
+SELECT id, score FROM d1 WHERE score >= 60 ORDER BY id
+
+statement ok
+UPDATE d1 SET score = score + 1 WHERE score >= 70
+
+query II nosort
+SELECT id, score FROM d1 WHERE score >= 70 ORDER BY id
+
+statement ok
+UPDATE d1 SET score = score + 1 WHERE score >= 80
+
+query II nosort
+SELECT id, score FROM d1 WHERE score >= 80 ORDER BY id
+
+statement ok
+UPDATE d1 SET score = score + 1 WHERE score >= 90
+
+query II nosort
+SELECT id, score FROM d1 WHERE score >= 90 ORDER BY id
+
+statement ok
+UPDATE d1 SET name = 'bob2', score = 111 WHERE id = 2
+
+query ITI nosort
+SELECT id, name, score FROM d1 WHERE id = 2
+
+statement ok
+UPDATE d1 SET score = 0 WHERE score IS NULL
+
+query I nosort
+SELECT COUNT(*) FROM d1 WHERE score IS NULL
+
+statement error
+UPDATE d1 SET name = NULL WHERE id = 1
+
+statement error
+UPDATE d1 SET id = 1 WHERE id = 2
+
+statement error
+UPDATE d1 SET nonexistent = 1
+
+statement error
+UPDATE no_such_table SET x = 1
+
+query ITI nosort
+SELECT id, name, score FROM d1 ORDER BY id
+
+# DELETE FROM ... WHERE ...
+
+statement ok
+DELETE FROM d2 WHERE id > 105
+
+query I nosort
+SELECT COUNT(*) FROM d2
+
+statement ok
+DELETE FROM d2 WHERE name = 'rep'
+
+query I nosort
+SELECT COUNT(*) FROM d2
+
+statement ok
+DELETE FROM d2 WHERE id = 9999
+
+query I nosort
+SELECT COUNT(*) FROM d2
+
+statement error
+DELETE FROM no_such_table
+
+statement error
+DELETE FROM d2 WHERE badcol = 1
+
+statement ok
+DELETE FROM d2
+
+query I nosort
+SELECT COUNT(*) FROM d2
+
+# Transactions outside transaction error cases
+
+statement error
+COMMIT
+
+statement error
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement error
+BEGIN
+
+statement ok
+ROLLBACK
+
+statement error
+COMMIT
+
+statement error
+ROLLBACK
+
+# Explicit BEGIN / COMMIT / ROLLBACK with DML
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO d2 VALUES (1, 'tx1', 10)
+
+statement ok
+INSERT INTO d2 VALUES (2, 'tx2', 20)
+
+query ITI nosort
+SELECT id, name, score FROM d2 ORDER BY id
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT COUNT(*) FROM d2
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO d2 VALUES (1, 'c1', 10)
+
+statement ok
+INSERT INTO d2 VALUES (2, 'c2', 20)
+
+statement ok
+INSERT INTO d2 VALUES (3, 'c3', 30)
+
+statement ok
+COMMIT
+
+query ITI nosort
+SELECT id, name, score FROM d2 ORDER BY id
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE d2 SET score = score + 100
+
+statement ok
+DELETE FROM d2 WHERE id = 1
+
+query ITI nosort
+SELECT id, name, score FROM d2 ORDER BY id
+
+statement ok
+ROLLBACK
+
+query ITI nosort
+SELECT id, name, score FROM d2 ORDER BY id
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE d2 SET score = score * 2 WHERE id >= 2
+
+statement ok
+DELETE FROM d2 WHERE id = 1
+
+statement ok
+COMMIT
+
+query ITI nosort
+SELECT id, name, score FROM d2 ORDER BY id
+
+# Statement-level rollback on constraint failure inside a transaction
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO d1 VALUES (50, 'tx_keep', 500)
+
+statement error
+INSERT INTO d1 VALUES (51, 'bad1', 1), (1, 'pk_fail', 2)
+
+query I nosort
+SELECT COUNT(*) FROM d1 WHERE id = 51
+
+query I nosort
+SELECT COUNT(*) FROM d1 WHERE id = 50
+
+statement error
+INSERT INTO d1 VALUES (52, 'bad2', 1), (53, NULL, 2)
+
+query I nosort
+SELECT COUNT(*) FROM d1 WHERE id = 52
+
+query I nosort
+SELECT COUNT(*) FROM d1 WHERE id = 50
+
+statement error
+UPDATE d1 SET score = 999, name = NULL WHERE id = 50
+
+query ITI nosort
+SELECT id, name, score FROM d1 WHERE id = 50
+
+statement error
+UPDATE d1 SET id = 1 WHERE id = 50
+
+query ITI nosort
+SELECT id, name, score FROM d1 WHERE id = 50
+
+statement ok
+COMMIT
+
+query ITI nosort
+SELECT id, name, score FROM d1 WHERE id >= 50 ORDER BY id
+
+# Statement-level rollback with UNIQUE index inside a transaction
+
+statement ok
+CREATE TABLE tx_u (id INTEGER PRIMARY KEY, code TEXT NOT NULL)
+
+statement ok
+CREATE UNIQUE INDEX idx_tx_u_code ON tx_u (code)
+
+statement ok
+INSERT INTO tx_u VALUES (1, 'u1'), (2, 'u2')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO tx_u VALUES (3, 'u3')
+
+statement error
+INSERT INTO tx_u VALUES (4, 'u4'), (5, 'u1')
+
+query I nosort
+SELECT COUNT(*) FROM tx_u WHERE id = 4
+
+query I nosort
+SELECT COUNT(*) FROM tx_u WHERE code = 'u4'
+
+query I nosort
+SELECT COUNT(*) FROM tx_u WHERE id = 3
+
+statement error
+UPDATE tx_u SET code = 'u2' WHERE id = 3
+
+query IT nosort
+SELECT id, code FROM tx_u WHERE id = 3
+
+statement ok
+ROLLBACK
+
+query IT nosort
+SELECT id, code FROM tx_u ORDER BY id
+
+# DDL inside transactions: CREATE TABLE, DROP TABLE, CREATE INDEX
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE tx_tmp (id INTEGER PRIMARY KEY, v INTEGER)
+
+statement ok
+CREATE INDEX idx_tx_tmp_v ON tx_tmp (v)
+
+statement ok
+INSERT INTO tx_tmp VALUES (1, 10), (2, 20)
+
+query II nosort
+SELECT id, v FROM tx_tmp WHERE v = 20
+
+statement ok
+ROLLBACK
+
+statement error
+SELECT * FROM tx_tmp
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE tx_keep (id INTEGER PRIMARY KEY, v INTEGER)
+
+statement ok
+CREATE INDEX idx_tx_keep_v ON tx_keep (v)
+
+statement ok
+INSERT INTO tx_keep VALUES (1, 10), (2, 20), (3, 30)
+
+statement ok
+COMMIT
+
+query II nosort
+SELECT id, v FROM tx_keep WHERE v >= 20 ORDER BY id
+
+statement ok
+BEGIN
+
+statement ok
+DROP TABLE tx_keep
+
+statement error
+SELECT * FROM tx_keep
+
+statement ok
+ROLLBACK
+
+query II nosort
+SELECT id, v FROM tx_keep ORDER BY id
+
+statement ok
+BEGIN
+
+statement ok
+DROP INDEX idx_tx_keep_v
+
+statement ok
+ROLLBACK
+
+query II nosort
+SELECT id, v FROM tx_keep WHERE v = 20
+
+statement ok
+BEGIN
+
+statement ok
+CREATE INDEX idx_tx_keep_v2 ON tx_keep (v ASC)
+
+statement ok
+ROLLBACK
+
+statement error
+DROP INDEX idx_tx_keep_v2
+
+statement ok
+BEGIN
+
+statement ok
+DROP TABLE tx_keep
+
+statement ok
+COMMIT
+
+statement error
+SELECT * FROM tx_keep
+
+# rowid behavior
+
+statement ok
+CREATE TABLE rw (x TEXT)
+
+statement ok
+INSERT INTO rw VALUES ('a'), ('b'), ('c')
+
+query IT nosort
+SELECT rowid, x FROM rw ORDER BY rowid
+
+statement ok
+INSERT INTO rw (rowid, x) VALUES (10, 'ten')
+
+statement ok
+INSERT INTO rw VALUES ('eleven')
+
+query IT nosort
+SELECT rowid, x FROM rw ORDER BY rowid
+
+statement ok
+DELETE FROM rw WHERE rowid = 11
+
+statement ok
+INSERT INTO rw VALUES ('after_del')
+
+query IT nosort
+SELECT rowid, x FROM rw ORDER BY rowid
+
+statement ok
+UPDATE rw SET rowid = 20 WHERE rowid = 2
+
+query IT nosort
+SELECT rowid, x FROM rw ORDER BY rowid
+
+statement ok
+UPDATE rw SET x = 'updated' WHERE rowid = 1
+
+query IT nosort
+SELECT rowid, x FROM rw ORDER BY rowid
+
+statement error
+INSERT INTO rw (rowid, x) VALUES (1, 'dup')
+
+statement ok
+INSERT OR REPLACE INTO rw (rowid, x) VALUES (1, 'replaced')
+
+query IT nosort
+SELECT rowid, x FROM rw ORDER BY rowid
+
+# INTEGER PRIMARY KEY aliases rowid
+
+statement ok
+CREATE TABLE ipk (k INTEGER PRIMARY KEY, v TEXT)
+
+statement ok
+INSERT INTO ipk VALUES (NULL, 'auto1'), (NULL, 'auto2')
+
+statement ok
+INSERT INTO ipk (rowid, v) VALUES (5, 'five')
+
+statement ok
+INSERT INTO ipk (v) VALUES ('six')
+
+query IIT nosort
+SELECT rowid, k, v FROM ipk ORDER BY k
+
+statement ok
+UPDATE ipk SET k = 10 WHERE rowid = 5
+
+query IIT nosort
+SELECT rowid, k, v FROM ipk ORDER BY k
+
+statement ok
+DELETE FROM ipk WHERE rowid = 1
+
+query IIT nosort
+SELECT rowid, k, v FROM ipk ORDER BY k
+
+# Repeated transaction commit / rollback cycles
+
+statement ok
+CREATE TABLE ledger (id INTEGER PRIMARY KEY, acct TEXT NOT NULL, bal INTEGER NOT NULL)
+
+statement ok
+CREATE INDEX idx_ledger_acct ON ledger (acct)
+
+statement ok
+INSERT INTO ledger VALUES (1, 'a1', 100)
+
+statement ok
+INSERT INTO ledger VALUES (2, 'a2', 200)
+
+statement ok
+INSERT INTO ledger VALUES (3, 'a0', 300)
+
+statement ok
+INSERT INTO ledger VALUES (4, 'a1', 400)
+
+statement ok
+INSERT INTO ledger VALUES (5, 'a2', 500)
+
+statement ok
+INSERT INTO ledger VALUES (6, 'a0', 600)
+
+statement ok
+INSERT INTO ledger VALUES (7, 'a1', 700)
+
+statement ok
+INSERT INTO ledger VALUES (8, 'a2', 800)
+
+statement ok
+INSERT INTO ledger VALUES (9, 'a0', 900)
+
+statement ok
+INSERT INTO ledger VALUES (10, 'a1', 1000)
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE ledger SET bal = bal + 10 WHERE acct = 'a1'
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT SUM(bal) FROM ledger
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE ledger SET bal = bal + 20 WHERE acct = 'a2'
+
+statement ok
+COMMIT
+
+query I nosort
+SELECT SUM(bal) FROM ledger
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE ledger SET bal = bal + 30 WHERE acct = 'a0'
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT SUM(bal) FROM ledger
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE ledger SET bal = bal + 40 WHERE acct = 'a1'
+
+statement ok
+COMMIT
+
+query I nosort
+SELECT SUM(bal) FROM ledger
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE ledger SET bal = bal + 50 WHERE acct = 'a2'
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT SUM(bal) FROM ledger
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE ledger SET bal = bal + 60 WHERE acct = 'a0'
+
+statement ok
+COMMIT
+
+query I nosort
+SELECT SUM(bal) FROM ledger
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE ledger SET bal = bal + 70 WHERE acct = 'a1'
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT SUM(bal) FROM ledger
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE ledger SET bal = bal + 80 WHERE acct = 'a2'
+
+statement ok
+COMMIT
+
+query I nosort
+SELECT SUM(bal) FROM ledger
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE ledger SET bal = bal + 90 WHERE acct = 'a0'
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT SUM(bal) FROM ledger
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE ledger SET bal = bal + 100 WHERE acct = 'a1'
+
+statement ok
+COMMIT
+
+query I nosort
+SELECT SUM(bal) FROM ledger
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE ledger SET bal = bal + 110 WHERE acct = 'a2'
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT SUM(bal) FROM ledger
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE ledger SET bal = bal + 120 WHERE acct = 'a0'
+
+statement ok
+COMMIT
+
+query I nosort
+SELECT SUM(bal) FROM ledger
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE ledger SET bal = bal + 130 WHERE acct = 'a1'
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT SUM(bal) FROM ledger
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE ledger SET bal = bal + 140 WHERE acct = 'a2'
+
+statement ok
+COMMIT
+
+query I nosort
+SELECT SUM(bal) FROM ledger
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE ledger SET bal = bal + 150 WHERE acct = 'a0'
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT SUM(bal) FROM ledger
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE ledger SET bal = bal + 160 WHERE acct = 'a1'
+
+statement ok
+COMMIT
+
+query I nosort
+SELECT SUM(bal) FROM ledger
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE ledger SET bal = bal + 170 WHERE acct = 'a2'
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT SUM(bal) FROM ledger
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE ledger SET bal = bal + 180 WHERE acct = 'a0'
+
+statement ok
+COMMIT
+
+query I nosort
+SELECT SUM(bal) FROM ledger
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE ledger SET bal = bal + 190 WHERE acct = 'a1'
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT SUM(bal) FROM ledger
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE ledger SET bal = bal + 200 WHERE acct = 'a2'
+
+statement ok
+COMMIT
+
+query I nosort
+SELECT SUM(bal) FROM ledger
+
+# Bulk multi-row insert / update / delete cycles
+
+statement ok
+CREATE TABLE bulk (id INTEGER PRIMARY KEY, g INTEGER, v INTEGER)
+
+statement ok
+CREATE INDEX idx_bulk_g ON bulk (g)
+
+statement ok
+INSERT INTO bulk VALUES (10, 0, 10), (11, 1, 12), (12, 2, 14), (13, 3, 16), (14, 0, 18)
+
+query I nosort
+SELECT COUNT(*) FROM bulk
+
+statement ok
+INSERT INTO bulk VALUES (20, 0, 20), (21, 1, 22), (22, 2, 24), (23, 3, 26), (24, 0, 28)
+
+query I nosort
+SELECT COUNT(*) FROM bulk
+
+statement ok
+INSERT INTO bulk VALUES (30, 0, 30), (31, 1, 32), (32, 2, 34), (33, 3, 36), (34, 0, 38)
+
+query I nosort
+SELECT COUNT(*) FROM bulk
+
+statement ok
+INSERT INTO bulk VALUES (40, 0, 40), (41, 1, 42), (42, 2, 44), (43, 3, 46), (44, 0, 48)
+
+query I nosort
+SELECT COUNT(*) FROM bulk
+
+statement ok
+INSERT INTO bulk VALUES (50, 0, 50), (51, 1, 52), (52, 2, 54), (53, 3, 56), (54, 0, 58)
+
+query I nosort
+SELECT COUNT(*) FROM bulk
+
+statement ok
+INSERT INTO bulk VALUES (60, 0, 60), (61, 1, 62), (62, 2, 64), (63, 3, 66), (64, 0, 68)
+
+query I nosort
+SELECT COUNT(*) FROM bulk
+
+statement ok
+INSERT INTO bulk VALUES (70, 0, 70), (71, 1, 72), (72, 2, 74), (73, 3, 76), (74, 0, 78)
+
+query I nosort
+SELECT COUNT(*) FROM bulk
+
+statement ok
+INSERT INTO bulk VALUES (80, 0, 80), (81, 1, 82), (82, 2, 84), (83, 3, 86), (84, 0, 88)
+
+query I nosort
+SELECT COUNT(*) FROM bulk
+
+statement ok
+INSERT INTO bulk VALUES (90, 0, 90), (91, 1, 92), (92, 2, 94), (93, 3, 96), (94, 0, 98)
+
+query I nosort
+SELECT COUNT(*) FROM bulk
+
+statement ok
+INSERT INTO bulk VALUES (100, 0, 100), (101, 1, 102), (102, 2, 104), (103, 3, 106), (104, 0, 108)
+
+query I nosort
+SELECT COUNT(*) FROM bulk
+
+query II nosort
+SELECT COUNT(*), SUM(v) FROM bulk WHERE g = 0
+
+query II nosort
+SELECT COUNT(*), SUM(v) FROM bulk WHERE g = 1
+
+query II nosort
+SELECT COUNT(*), SUM(v) FROM bulk WHERE g = 2
+
+query II nosort
+SELECT COUNT(*), SUM(v) FROM bulk WHERE g = 3
+
+statement ok
+UPDATE bulk SET v = v + 100 WHERE g = 0
+
+query I nosort
+SELECT SUM(v) FROM bulk WHERE g = 0
+
+statement ok
+UPDATE bulk SET v = v + 100 WHERE g = 1
+
+query I nosort
+SELECT SUM(v) FROM bulk WHERE g = 1
+
+statement ok
+UPDATE bulk SET v = v + 100 WHERE g = 2
+
+query I nosort
+SELECT SUM(v) FROM bulk WHERE g = 2
+
+statement ok
+UPDATE bulk SET v = v + 100 WHERE g = 3
+
+query I nosort
+SELECT SUM(v) FROM bulk WHERE g = 3
+
+statement ok
+DELETE FROM bulk WHERE g = 0 AND id % 2 = 0
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE g = 0
+
+statement ok
+DELETE FROM bulk WHERE g = 1 AND id % 2 = 0
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE g = 1
+
+statement ok
+DELETE FROM bulk WHERE g = 2 AND id % 2 = 0
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE g = 2
+
+statement ok
+DELETE FROM bulk WHERE g = 3 AND id % 2 = 0
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE g = 3
+
+# More transaction + constraint + rollback sequences
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO bulk VALUES (501, 1, 1)
+
+statement error
+INSERT INTO bulk VALUES (501, 0, 0)
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 501
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 501
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO bulk VALUES (502, 2, 2)
+
+statement error
+INSERT INTO bulk VALUES (502, 0, 0)
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 502
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 502
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO bulk VALUES (503, 0, 3)
+
+statement error
+INSERT INTO bulk VALUES (503, 0, 0)
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 503
+
+statement ok
+COMMIT
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 503
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO bulk VALUES (504, 1, 4)
+
+statement error
+INSERT INTO bulk VALUES (504, 0, 0)
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 504
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 504
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO bulk VALUES (505, 2, 5)
+
+statement error
+INSERT INTO bulk VALUES (505, 0, 0)
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 505
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 505
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO bulk VALUES (506, 0, 6)
+
+statement error
+INSERT INTO bulk VALUES (506, 0, 0)
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 506
+
+statement ok
+COMMIT
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 506
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO bulk VALUES (507, 1, 7)
+
+statement error
+INSERT INTO bulk VALUES (507, 0, 0)
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 507
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 507
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO bulk VALUES (508, 2, 8)
+
+statement error
+INSERT INTO bulk VALUES (508, 0, 0)
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 508
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 508
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO bulk VALUES (509, 0, 9)
+
+statement error
+INSERT INTO bulk VALUES (509, 0, 0)
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 509
+
+statement ok
+COMMIT
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 509
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO bulk VALUES (510, 1, 10)
+
+statement error
+INSERT INTO bulk VALUES (510, 0, 0)
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 510
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 510
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO bulk VALUES (511, 2, 11)
+
+statement error
+INSERT INTO bulk VALUES (511, 0, 0)
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 511
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 511
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO bulk VALUES (512, 0, 12)
+
+statement error
+INSERT INTO bulk VALUES (512, 0, 0)
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 512
+
+statement ok
+COMMIT
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 512
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO bulk VALUES (513, 1, 13)
+
+statement error
+INSERT INTO bulk VALUES (513, 0, 0)
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 513
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 513
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO bulk VALUES (514, 2, 14)
+
+statement error
+INSERT INTO bulk VALUES (514, 0, 0)
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 514
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 514
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO bulk VALUES (515, 0, 15)
+
+statement error
+INSERT INTO bulk VALUES (515, 0, 0)
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 515
+
+statement ok
+COMMIT
+
+query I nosort
+SELECT COUNT(*) FROM bulk WHERE id = 515
+
+# Cleanup drops
+
+statement ok
+DROP TABLE bulk
+
+statement error
+DROP TABLE bulk
+
+statement ok
+DROP TABLE IF EXISTS bulk
+
+statement ok
+DROP TABLE ledger
+
+statement error
+DROP TABLE ledger
+
+statement ok
+DROP TABLE IF EXISTS ledger
+
+statement ok
+DROP TABLE ipk
+
+statement error
+DROP TABLE ipk
+
+statement ok
+DROP TABLE IF EXISTS ipk
+
+statement ok
+DROP TABLE rw
+
+statement error
+DROP TABLE rw
+
+statement ok
+DROP TABLE IF EXISTS rw
+
+statement ok
+DROP TABLE tx_u
+
+statement error
+DROP TABLE tx_u
+
+statement ok
+DROP TABLE IF EXISTS tx_u
+
+statement ok
+DROP TABLE def_t
+
+statement error
+DROP TABLE def_t
+
+statement ok
+DROP TABLE IF EXISTS def_t
+
+statement ok
+DROP TABLE d2
+
+statement error
+DROP TABLE d2
+
+statement ok
+DROP TABLE IF EXISTS d2
+
+statement ok
+DROP TABLE d1
+
+statement error
+DROP TABLE d1
+
+statement ok
+DROP TABLE IF EXISTS d1

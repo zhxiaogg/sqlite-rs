@@ -1,0 +1,1096 @@
+# 3-valued logic truth tables, NULL semantics, SQLite3 type affinity, cross-type ordering
+#
+
+# Exhaustive 3VL AND / OR truth tables
+
+query II nosort
+SELECT (0) AND (0), (0) OR (0)
+
+query II nosort
+SELECT (0) AND (1), (0) OR (1)
+
+query II nosort
+SELECT (0) AND (NULL), (0) OR (NULL)
+
+query II nosort
+SELECT (1) AND (0), (1) OR (0)
+
+query II nosort
+SELECT (1) AND (1), (1) OR (1)
+
+query II nosort
+SELECT (1) AND (NULL), (1) OR (NULL)
+
+query II nosort
+SELECT (NULL) AND (0), (NULL) OR (0)
+
+query II nosort
+SELECT (NULL) AND (1), (NULL) OR (1)
+
+query II nosort
+SELECT (NULL) AND (NULL), (NULL) OR (NULL)
+
+# 3VL NOT and compound identities
+
+query II nosort
+SELECT NOT (0), NOT NOT (0)
+
+query II nosort
+SELECT NOT (1), NOT NOT (1)
+
+query II nosort
+SELECT NOT (NULL), NOT NOT (NULL)
+
+query II nosort
+SELECT NOT ((0) AND (0)), (NOT (0)) OR (NOT (0))
+
+query II nosort
+SELECT NOT ((0) OR (0)), (NOT (0)) AND (NOT (0))
+
+query II nosort
+SELECT NOT ((0) AND (1)), (NOT (0)) OR (NOT (1))
+
+query II nosort
+SELECT NOT ((0) OR (1)), (NOT (0)) AND (NOT (1))
+
+query II nosort
+SELECT NOT ((0) AND (NULL)), (NOT (0)) OR (NOT (NULL))
+
+query II nosort
+SELECT NOT ((0) OR (NULL)), (NOT (0)) AND (NOT (NULL))
+
+query II nosort
+SELECT NOT ((1) AND (0)), (NOT (1)) OR (NOT (0))
+
+query II nosort
+SELECT NOT ((1) OR (0)), (NOT (1)) AND (NOT (0))
+
+query II nosort
+SELECT NOT ((1) AND (1)), (NOT (1)) OR (NOT (1))
+
+query II nosort
+SELECT NOT ((1) OR (1)), (NOT (1)) AND (NOT (1))
+
+query II nosort
+SELECT NOT ((1) AND (NULL)), (NOT (1)) OR (NOT (NULL))
+
+query II nosort
+SELECT NOT ((1) OR (NULL)), (NOT (1)) AND (NOT (NULL))
+
+query II nosort
+SELECT NOT ((NULL) AND (0)), (NOT (NULL)) OR (NOT (0))
+
+query II nosort
+SELECT NOT ((NULL) OR (0)), (NOT (NULL)) AND (NOT (0))
+
+query II nosort
+SELECT NOT ((NULL) AND (1)), (NOT (NULL)) OR (NOT (1))
+
+query II nosort
+SELECT NOT ((NULL) OR (1)), (NOT (NULL)) AND (NOT (1))
+
+query II nosort
+SELECT NOT ((NULL) AND (NULL)), (NOT (NULL)) OR (NOT (NULL))
+
+query II nosort
+SELECT NOT ((NULL) OR (NULL)), (NOT (NULL)) AND (NOT (NULL))
+
+# Exhaustive comparison truth tables with NULL
+
+query IIIIIIIII nosort
+SELECT NULL = NULL, NULL != NULL, NULL <> NULL, NULL < NULL, NULL <= NULL, NULL > NULL, NULL >= NULL, NULL IS NULL, NULL IS NOT NULL
+
+query IIIIIIIII nosort
+SELECT NULL = 1, NULL != 1, NULL <> 1, NULL < 1, NULL <= 1, NULL > 1, NULL >= 1, NULL IS 1, NULL IS NOT 1
+
+query IIIIIIIII nosort
+SELECT NULL = 2, NULL != 2, NULL <> 2, NULL < 2, NULL <= 2, NULL > 2, NULL >= 2, NULL IS 2, NULL IS NOT 2
+
+query IIIIIIIII nosort
+SELECT 1 = NULL, 1 != NULL, 1 <> NULL, 1 < NULL, 1 <= NULL, 1 > NULL, 1 >= NULL, 1 IS NULL, 1 IS NOT NULL
+
+query IIIIIIIII nosort
+SELECT 1 = 1, 1 != 1, 1 <> 1, 1 < 1, 1 <= 1, 1 > 1, 1 >= 1, 1 IS 1, 1 IS NOT 1
+
+query IIIIIIIII nosort
+SELECT 1 = 2, 1 != 2, 1 <> 2, 1 < 2, 1 <= 2, 1 > 2, 1 >= 2, 1 IS 2, 1 IS NOT 2
+
+query IIIIIIIII nosort
+SELECT 2 = NULL, 2 != NULL, 2 <> NULL, 2 < NULL, 2 <= NULL, 2 > NULL, 2 >= NULL, 2 IS NULL, 2 IS NOT NULL
+
+query IIIIIIIII nosort
+SELECT 2 = 1, 2 != 1, 2 <> 1, 2 < 1, 2 <= 1, 2 > 1, 2 >= 1, 2 IS 1, 2 IS NOT 1
+
+query IIIIIIIII nosort
+SELECT 2 = 2, 2 != 2, 2 <> 2, 2 < 2, 2 <= 2, 2 > 2, 2 >= 2, 2 IS 2, 2 IS NOT 2
+
+# IS NULL and IS NOT NULL
+
+query II nosort
+SELECT (NULL) IS NULL, (NULL) IS NOT NULL
+
+query II nosort
+SELECT (0) IS NULL, (0) IS NOT NULL
+
+query II nosort
+SELECT (1) IS NULL, (1) IS NOT NULL
+
+query II nosort
+SELECT (-1) IS NULL, (-1) IS NOT NULL
+
+query II nosort
+SELECT (0.0) IS NULL, (0.0) IS NOT NULL
+
+query II nosort
+SELECT ('') IS NULL, ('') IS NOT NULL
+
+query II nosort
+SELECT ('0') IS NULL, ('0') IS NOT NULL
+
+query II nosort
+SELECT ('null') IS NULL, ('null') IS NOT NULL
+
+query II nosort
+SELECT (X'') IS NULL, (X'') IS NOT NULL
+
+query II nosort
+SELECT (X'00') IS NULL, (X'00') IS NOT NULL
+
+# NULL in IN / NOT IN
+
+query I nosort
+SELECT NULL IN (1, 2, 3)
+
+query I nosort
+SELECT NULL NOT IN (1, 2, 3)
+
+query I nosort
+SELECT NULL IN (NULL, 1, 2)
+
+query I nosort
+SELECT NULL NOT IN (NULL, 1, 2)
+
+query I nosort
+SELECT NULL IN ()
+
+query I nosort
+SELECT NULL NOT IN ()
+
+query I nosort
+SELECT 1 IN (1, NULL, 2)
+
+query I nosort
+SELECT 1 NOT IN (1, NULL, 2)
+
+query I nosort
+SELECT 3 IN (1, NULL, 2)
+
+query I nosort
+SELECT 3 NOT IN (1, NULL, 2)
+
+query I nosort
+SELECT 1 IN (NULL)
+
+query I nosort
+SELECT 1 NOT IN (NULL)
+
+query I nosort
+SELECT NULL IN (NULL)
+
+query I nosort
+SELECT NULL NOT IN (NULL)
+
+query I nosort
+SELECT 'a' IN ('a', NULL)
+
+query I nosort
+SELECT 'b' IN ('a', NULL)
+
+query I nosort
+SELECT 'b' NOT IN ('a', NULL)
+
+query I nosort
+SELECT 'a' NOT IN ('a', NULL)
+
+# NULL in BETWEEN / NOT BETWEEN
+
+query II nosort
+SELECT NULL BETWEEN NULL AND NULL, NULL NOT BETWEEN NULL AND NULL
+
+query II nosort
+SELECT NULL BETWEEN NULL AND 8, NULL NOT BETWEEN NULL AND 8
+
+query II nosort
+SELECT NULL BETWEEN 2 AND NULL, NULL NOT BETWEEN 2 AND NULL
+
+query II nosort
+SELECT NULL BETWEEN 2 AND 8, NULL NOT BETWEEN 2 AND 8
+
+query II nosort
+SELECT 1 BETWEEN NULL AND NULL, 1 NOT BETWEEN NULL AND NULL
+
+query II nosort
+SELECT 1 BETWEEN NULL AND 8, 1 NOT BETWEEN NULL AND 8
+
+query II nosort
+SELECT 1 BETWEEN 2 AND NULL, 1 NOT BETWEEN 2 AND NULL
+
+query II nosort
+SELECT 1 BETWEEN 2 AND 8, 1 NOT BETWEEN 2 AND 8
+
+query II nosort
+SELECT 5 BETWEEN NULL AND NULL, 5 NOT BETWEEN NULL AND NULL
+
+query II nosort
+SELECT 5 BETWEEN NULL AND 8, 5 NOT BETWEEN NULL AND 8
+
+query II nosort
+SELECT 5 BETWEEN 2 AND NULL, 5 NOT BETWEEN 2 AND NULL
+
+query II nosort
+SELECT 5 BETWEEN 2 AND 8, 5 NOT BETWEEN 2 AND 8
+
+query II nosort
+SELECT 10 BETWEEN NULL AND NULL, 10 NOT BETWEEN NULL AND NULL
+
+query II nosort
+SELECT 10 BETWEEN NULL AND 8, 10 NOT BETWEEN NULL AND 8
+
+query II nosort
+SELECT 10 BETWEEN 2 AND NULL, 10 NOT BETWEEN 2 AND NULL
+
+query II nosort
+SELECT 10 BETWEEN 2 AND 8, 10 NOT BETWEEN 2 AND 8
+
+# NULL in CASE, COALESCE, IFNULL, NULLIF
+
+query T nosort
+SELECT CASE NULL WHEN NULL THEN 'match' ELSE 'no' END
+
+query T nosort
+SELECT CASE WHEN NULL THEN 't' ELSE 'f' END
+
+query T nosort
+SELECT CASE WHEN NULL = NULL THEN 't' ELSE 'f' END
+
+query T nosort
+SELECT CASE WHEN NULL IS NULL THEN 't' ELSE 'f' END
+
+query T nosort
+SELECT CASE 1 WHEN NULL THEN 'n' WHEN 1 THEN 'one' ELSE 'other' END
+
+query T nosort
+SELECT COALESCE(NULL, NULL, NULL)
+
+query T nosort
+SELECT COALESCE(NULL, '', 'x')
+
+query I nosort
+SELECT COALESCE(NULL, 0, 1)
+
+query T nosort
+SELECT IFNULL(NULL, NULL)
+
+query T nosort
+SELECT IFNULL(NULL, '')
+
+query I nosort
+SELECT IFNULL(0, 5)
+
+query T nosort
+SELECT NULLIF(NULL, NULL)
+
+query T nosort
+SELECT NULLIF('', '')
+
+query T nosort
+SELECT NULLIF(0, 0.0)
+
+query I nosort
+SELECT NULLIF(0, 1)
+
+query T nosort
+SELECT NULLIF('abc', 'ABC')
+
+# Arithmetic and bitwise with NULL
+
+query T nosort
+SELECT 1 + NULL
+
+query T nosort
+SELECT NULL + 1
+
+query T nosort
+SELECT NULL + NULL
+
+query T nosort
+SELECT 1 - NULL
+
+query T nosort
+SELECT NULL - 1
+
+query T nosort
+SELECT NULL - NULL
+
+query T nosort
+SELECT 1 * NULL
+
+query T nosort
+SELECT NULL * 1
+
+query T nosort
+SELECT NULL * NULL
+
+query T nosort
+SELECT 1 / NULL
+
+query T nosort
+SELECT NULL / 1
+
+query T nosort
+SELECT NULL / NULL
+
+query T nosort
+SELECT 1 % NULL
+
+query T nosort
+SELECT NULL % 1
+
+query T nosort
+SELECT NULL % NULL
+
+query T nosort
+SELECT 1 & NULL
+
+query T nosort
+SELECT NULL & 1
+
+query T nosort
+SELECT NULL & NULL
+
+query T nosort
+SELECT 1 | NULL
+
+query T nosort
+SELECT NULL | 1
+
+query T nosort
+SELECT NULL | NULL
+
+query T nosort
+SELECT 1 << NULL
+
+query T nosort
+SELECT NULL << 1
+
+query T nosort
+SELECT NULL << NULL
+
+query T nosort
+SELECT 1 >> NULL
+
+query T nosort
+SELECT NULL >> 1
+
+query T nosort
+SELECT NULL >> NULL
+
+query T nosort
+SELECT 1 || NULL
+
+query T nosort
+SELECT NULL || 1
+
+query T nosort
+SELECT NULL || NULL
+
+query T nosort
+SELECT ~NULL
+
+query T nosort
+SELECT -NULL
+
+query T nosort
+SELECT +NULL
+
+# SQLite3 type affinity tables
+
+statement ok
+CREATE TABLE aff_int (id INTEGER PRIMARY KEY, v INTEGER)
+
+statement ok
+CREATE TABLE aff_text (id INTEGER PRIMARY KEY, v TEXT)
+
+statement ok
+CREATE TABLE aff_real (id INTEGER PRIMARY KEY, v REAL)
+
+statement ok
+CREATE TABLE aff_num (id INTEGER PRIMARY KEY, v NUMERIC)
+
+statement ok
+CREATE TABLE aff_blob (id INTEGER PRIMARY KEY, v BLOB)
+
+statement ok
+CREATE TABLE aff_none (id INTEGER PRIMARY KEY, v)
+
+statement ok
+INSERT INTO aff_int VALUES (1, 123)
+
+statement ok
+INSERT INTO aff_int VALUES (2, -45)
+
+statement ok
+INSERT INTO aff_int VALUES (3, 0)
+
+statement ok
+INSERT INTO aff_int VALUES (4, 3.0)
+
+statement ok
+INSERT INTO aff_int VALUES (5, 3.14)
+
+statement ok
+INSERT INTO aff_int VALUES (6, '123')
+
+statement ok
+INSERT INTO aff_int VALUES (7, '3.0')
+
+statement ok
+INSERT INTO aff_int VALUES (8, '3.14')
+
+statement ok
+INSERT INTO aff_int VALUES (9, 'abc')
+
+statement ok
+INSERT INTO aff_int VALUES (10, '')
+
+statement ok
+INSERT INTO aff_int VALUES (11, X'3132')
+
+statement ok
+INSERT INTO aff_int VALUES (12, NULL)
+
+query ITT nosort
+SELECT id, v, TYPEOF(v) FROM aff_int ORDER BY id
+
+statement ok
+INSERT INTO aff_text VALUES (1, 123)
+
+statement ok
+INSERT INTO aff_text VALUES (2, -45)
+
+statement ok
+INSERT INTO aff_text VALUES (3, 0)
+
+statement ok
+INSERT INTO aff_text VALUES (4, 3.0)
+
+statement ok
+INSERT INTO aff_text VALUES (5, 3.14)
+
+statement ok
+INSERT INTO aff_text VALUES (6, '123')
+
+statement ok
+INSERT INTO aff_text VALUES (7, '3.0')
+
+statement ok
+INSERT INTO aff_text VALUES (8, '3.14')
+
+statement ok
+INSERT INTO aff_text VALUES (9, 'abc')
+
+statement ok
+INSERT INTO aff_text VALUES (10, '')
+
+statement ok
+INSERT INTO aff_text VALUES (11, X'3132')
+
+statement ok
+INSERT INTO aff_text VALUES (12, NULL)
+
+query ITT nosort
+SELECT id, v, TYPEOF(v) FROM aff_text ORDER BY id
+
+statement ok
+INSERT INTO aff_real VALUES (1, 123)
+
+statement ok
+INSERT INTO aff_real VALUES (2, -45)
+
+statement ok
+INSERT INTO aff_real VALUES (3, 0)
+
+statement ok
+INSERT INTO aff_real VALUES (4, 3.0)
+
+statement ok
+INSERT INTO aff_real VALUES (5, 3.14)
+
+statement ok
+INSERT INTO aff_real VALUES (6, '123')
+
+statement ok
+INSERT INTO aff_real VALUES (7, '3.0')
+
+statement ok
+INSERT INTO aff_real VALUES (8, '3.14')
+
+statement ok
+INSERT INTO aff_real VALUES (9, 'abc')
+
+statement ok
+INSERT INTO aff_real VALUES (10, '')
+
+statement ok
+INSERT INTO aff_real VALUES (11, X'3132')
+
+statement ok
+INSERT INTO aff_real VALUES (12, NULL)
+
+query ITT nosort
+SELECT id, v, TYPEOF(v) FROM aff_real ORDER BY id
+
+statement ok
+INSERT INTO aff_num VALUES (1, 123)
+
+statement ok
+INSERT INTO aff_num VALUES (2, -45)
+
+statement ok
+INSERT INTO aff_num VALUES (3, 0)
+
+statement ok
+INSERT INTO aff_num VALUES (4, 3.0)
+
+statement ok
+INSERT INTO aff_num VALUES (5, 3.14)
+
+statement ok
+INSERT INTO aff_num VALUES (6, '123')
+
+statement ok
+INSERT INTO aff_num VALUES (7, '3.0')
+
+statement ok
+INSERT INTO aff_num VALUES (8, '3.14')
+
+statement ok
+INSERT INTO aff_num VALUES (9, 'abc')
+
+statement ok
+INSERT INTO aff_num VALUES (10, '')
+
+statement ok
+INSERT INTO aff_num VALUES (11, X'3132')
+
+statement ok
+INSERT INTO aff_num VALUES (12, NULL)
+
+query ITT nosort
+SELECT id, v, TYPEOF(v) FROM aff_num ORDER BY id
+
+statement ok
+INSERT INTO aff_blob VALUES (1, 123)
+
+statement ok
+INSERT INTO aff_blob VALUES (2, -45)
+
+statement ok
+INSERT INTO aff_blob VALUES (3, 0)
+
+statement ok
+INSERT INTO aff_blob VALUES (4, 3.0)
+
+statement ok
+INSERT INTO aff_blob VALUES (5, 3.14)
+
+statement ok
+INSERT INTO aff_blob VALUES (6, '123')
+
+statement ok
+INSERT INTO aff_blob VALUES (7, '3.0')
+
+statement ok
+INSERT INTO aff_blob VALUES (8, '3.14')
+
+statement ok
+INSERT INTO aff_blob VALUES (9, 'abc')
+
+statement ok
+INSERT INTO aff_blob VALUES (10, '')
+
+statement ok
+INSERT INTO aff_blob VALUES (11, X'3132')
+
+statement ok
+INSERT INTO aff_blob VALUES (12, NULL)
+
+query ITT nosort
+SELECT id, v, TYPEOF(v) FROM aff_blob ORDER BY id
+
+statement ok
+INSERT INTO aff_none VALUES (1, 123)
+
+statement ok
+INSERT INTO aff_none VALUES (2, -45)
+
+statement ok
+INSERT INTO aff_none VALUES (3, 0)
+
+statement ok
+INSERT INTO aff_none VALUES (4, 3.0)
+
+statement ok
+INSERT INTO aff_none VALUES (5, 3.14)
+
+statement ok
+INSERT INTO aff_none VALUES (6, '123')
+
+statement ok
+INSERT INTO aff_none VALUES (7, '3.0')
+
+statement ok
+INSERT INTO aff_none VALUES (8, '3.14')
+
+statement ok
+INSERT INTO aff_none VALUES (9, 'abc')
+
+statement ok
+INSERT INTO aff_none VALUES (10, '')
+
+statement ok
+INSERT INTO aff_none VALUES (11, X'3132')
+
+statement ok
+INSERT INTO aff_none VALUES (12, NULL)
+
+query ITT nosort
+SELECT id, v, TYPEOF(v) FROM aff_none ORDER BY id
+
+# Cross-table affinity comparison queries
+
+query II nosort
+SELECT SUM(CASE WHEN v = 123 THEN 1 ELSE 0 END), SUM(CASE WHEN v IS 123 THEN 1 ELSE 0 END) FROM aff_int
+
+query II nosort
+SELECT SUM(CASE WHEN v = 123 THEN 1 ELSE 0 END), SUM(CASE WHEN v IS 123 THEN 1 ELSE 0 END) FROM aff_text
+
+query II nosort
+SELECT SUM(CASE WHEN v = 123 THEN 1 ELSE 0 END), SUM(CASE WHEN v IS 123 THEN 1 ELSE 0 END) FROM aff_real
+
+query II nosort
+SELECT SUM(CASE WHEN v = 123 THEN 1 ELSE 0 END), SUM(CASE WHEN v IS 123 THEN 1 ELSE 0 END) FROM aff_num
+
+query II nosort
+SELECT SUM(CASE WHEN v = 123 THEN 1 ELSE 0 END), SUM(CASE WHEN v IS 123 THEN 1 ELSE 0 END) FROM aff_blob
+
+query II nosort
+SELECT SUM(CASE WHEN v = '123' THEN 1 ELSE 0 END), SUM(CASE WHEN v IS '123' THEN 1 ELSE 0 END) FROM aff_int
+
+query II nosort
+SELECT SUM(CASE WHEN v = '123' THEN 1 ELSE 0 END), SUM(CASE WHEN v IS '123' THEN 1 ELSE 0 END) FROM aff_text
+
+query II nosort
+SELECT SUM(CASE WHEN v = '123' THEN 1 ELSE 0 END), SUM(CASE WHEN v IS '123' THEN 1 ELSE 0 END) FROM aff_real
+
+query II nosort
+SELECT SUM(CASE WHEN v = '123' THEN 1 ELSE 0 END), SUM(CASE WHEN v IS '123' THEN 1 ELSE 0 END) FROM aff_num
+
+query II nosort
+SELECT SUM(CASE WHEN v = '123' THEN 1 ELSE 0 END), SUM(CASE WHEN v IS '123' THEN 1 ELSE 0 END) FROM aff_blob
+
+query II nosort
+SELECT SUM(CASE WHEN v = 3.0 THEN 1 ELSE 0 END), SUM(CASE WHEN v IS 3.0 THEN 1 ELSE 0 END) FROM aff_int
+
+query II nosort
+SELECT SUM(CASE WHEN v = 3.0 THEN 1 ELSE 0 END), SUM(CASE WHEN v IS 3.0 THEN 1 ELSE 0 END) FROM aff_text
+
+query II nosort
+SELECT SUM(CASE WHEN v = 3.0 THEN 1 ELSE 0 END), SUM(CASE WHEN v IS 3.0 THEN 1 ELSE 0 END) FROM aff_real
+
+query II nosort
+SELECT SUM(CASE WHEN v = 3.0 THEN 1 ELSE 0 END), SUM(CASE WHEN v IS 3.0 THEN 1 ELSE 0 END) FROM aff_num
+
+query II nosort
+SELECT SUM(CASE WHEN v = 3.0 THEN 1 ELSE 0 END), SUM(CASE WHEN v IS 3.0 THEN 1 ELSE 0 END) FROM aff_blob
+
+query II nosort
+SELECT SUM(CASE WHEN v = '3.0' THEN 1 ELSE 0 END), SUM(CASE WHEN v IS '3.0' THEN 1 ELSE 0 END) FROM aff_int
+
+query II nosort
+SELECT SUM(CASE WHEN v = '3.0' THEN 1 ELSE 0 END), SUM(CASE WHEN v IS '3.0' THEN 1 ELSE 0 END) FROM aff_text
+
+query II nosort
+SELECT SUM(CASE WHEN v = '3.0' THEN 1 ELSE 0 END), SUM(CASE WHEN v IS '3.0' THEN 1 ELSE 0 END) FROM aff_real
+
+query II nosort
+SELECT SUM(CASE WHEN v = '3.0' THEN 1 ELSE 0 END), SUM(CASE WHEN v IS '3.0' THEN 1 ELSE 0 END) FROM aff_num
+
+query II nosort
+SELECT SUM(CASE WHEN v = '3.0' THEN 1 ELSE 0 END), SUM(CASE WHEN v IS '3.0' THEN 1 ELSE 0 END) FROM aff_blob
+
+query II nosort
+SELECT SUM(CASE WHEN v = 3.14 THEN 1 ELSE 0 END), SUM(CASE WHEN v IS 3.14 THEN 1 ELSE 0 END) FROM aff_int
+
+query II nosort
+SELECT SUM(CASE WHEN v = 3.14 THEN 1 ELSE 0 END), SUM(CASE WHEN v IS 3.14 THEN 1 ELSE 0 END) FROM aff_text
+
+query II nosort
+SELECT SUM(CASE WHEN v = 3.14 THEN 1 ELSE 0 END), SUM(CASE WHEN v IS 3.14 THEN 1 ELSE 0 END) FROM aff_real
+
+query II nosort
+SELECT SUM(CASE WHEN v = 3.14 THEN 1 ELSE 0 END), SUM(CASE WHEN v IS 3.14 THEN 1 ELSE 0 END) FROM aff_num
+
+query II nosort
+SELECT SUM(CASE WHEN v = 3.14 THEN 1 ELSE 0 END), SUM(CASE WHEN v IS 3.14 THEN 1 ELSE 0 END) FROM aff_blob
+
+query II nosort
+SELECT SUM(CASE WHEN v = 'abc' THEN 1 ELSE 0 END), SUM(CASE WHEN v IS 'abc' THEN 1 ELSE 0 END) FROM aff_int
+
+query II nosort
+SELECT SUM(CASE WHEN v = 'abc' THEN 1 ELSE 0 END), SUM(CASE WHEN v IS 'abc' THEN 1 ELSE 0 END) FROM aff_text
+
+query II nosort
+SELECT SUM(CASE WHEN v = 'abc' THEN 1 ELSE 0 END), SUM(CASE WHEN v IS 'abc' THEN 1 ELSE 0 END) FROM aff_real
+
+query II nosort
+SELECT SUM(CASE WHEN v = 'abc' THEN 1 ELSE 0 END), SUM(CASE WHEN v IS 'abc' THEN 1 ELSE 0 END) FROM aff_num
+
+query II nosort
+SELECT SUM(CASE WHEN v = 'abc' THEN 1 ELSE 0 END), SUM(CASE WHEN v IS 'abc' THEN 1 ELSE 0 END) FROM aff_blob
+
+query II nosort
+SELECT SUM(CASE WHEN v = '' THEN 1 ELSE 0 END), SUM(CASE WHEN v IS '' THEN 1 ELSE 0 END) FROM aff_int
+
+query II nosort
+SELECT SUM(CASE WHEN v = '' THEN 1 ELSE 0 END), SUM(CASE WHEN v IS '' THEN 1 ELSE 0 END) FROM aff_text
+
+query II nosort
+SELECT SUM(CASE WHEN v = '' THEN 1 ELSE 0 END), SUM(CASE WHEN v IS '' THEN 1 ELSE 0 END) FROM aff_real
+
+query II nosort
+SELECT SUM(CASE WHEN v = '' THEN 1 ELSE 0 END), SUM(CASE WHEN v IS '' THEN 1 ELSE 0 END) FROM aff_num
+
+query II nosort
+SELECT SUM(CASE WHEN v = '' THEN 1 ELSE 0 END), SUM(CASE WHEN v IS '' THEN 1 ELSE 0 END) FROM aff_blob
+
+query II nosort
+SELECT SUM(CASE WHEN v = NULL THEN 1 ELSE 0 END), SUM(CASE WHEN v IS NULL THEN 1 ELSE 0 END) FROM aff_int
+
+query II nosort
+SELECT SUM(CASE WHEN v = NULL THEN 1 ELSE 0 END), SUM(CASE WHEN v IS NULL THEN 1 ELSE 0 END) FROM aff_text
+
+query II nosort
+SELECT SUM(CASE WHEN v = NULL THEN 1 ELSE 0 END), SUM(CASE WHEN v IS NULL THEN 1 ELSE 0 END) FROM aff_real
+
+query II nosort
+SELECT SUM(CASE WHEN v = NULL THEN 1 ELSE 0 END), SUM(CASE WHEN v IS NULL THEN 1 ELSE 0 END) FROM aff_num
+
+query II nosort
+SELECT SUM(CASE WHEN v = NULL THEN 1 ELSE 0 END), SUM(CASE WHEN v IS NULL THEN 1 ELSE 0 END) FROM aff_blob
+
+# Cross-type comparison ordering: NULL < INTEGER/REAL < TEXT < BLOB
+
+query III nosort
+SELECT NULL < NULL, NULL = NULL, NULL > NULL
+
+query III nosort
+SELECT NULL < -10, NULL = -10, NULL > -10
+
+query III nosort
+SELECT NULL < 0, NULL = 0, NULL > 0
+
+query III nosort
+SELECT NULL < 1, NULL = 1, NULL > 1
+
+query III nosort
+SELECT NULL < 1.5, NULL = 1.5, NULL > 1.5
+
+query III nosort
+SELECT NULL < 2, NULL = 2, NULL > 2
+
+query III nosort
+SELECT NULL < '', NULL = '', NULL > ''
+
+query III nosort
+SELECT NULL < '0', NULL = '0', NULL > '0'
+
+query III nosort
+SELECT NULL < '10', NULL = '10', NULL > '10'
+
+query III nosort
+SELECT NULL < 'a', NULL = 'a', NULL > 'a'
+
+query III nosort
+SELECT NULL < X'', NULL = X'', NULL > X''
+
+query III nosort
+SELECT NULL < X'00', NULL = X'00', NULL > X'00'
+
+query III nosort
+SELECT NULL < X'61', NULL = X'61', NULL > X'61'
+
+query III nosort
+SELECT -10 < 2, -10 = 2, -10 > 2
+
+query III nosort
+SELECT -10 < 'a', -10 = 'a', -10 > 'a'
+
+query III nosort
+SELECT -10 < X'61', -10 = X'61', -10 > X'61'
+
+query III nosort
+SELECT 0 < 0, 0 = 0, 0 > 0
+
+query III nosort
+SELECT 0 < 1, 0 = 1, 0 > 1
+
+query III nosort
+SELECT 0 < 1.5, 0 = 1.5, 0 > 1.5
+
+query III nosort
+SELECT 0 < 2, 0 = 2, 0 > 2
+
+query III nosort
+SELECT 0 < '', 0 = '', 0 > ''
+
+query III nosort
+SELECT 0 < '0', 0 = '0', 0 > '0'
+
+query III nosort
+SELECT 0 < '10', 0 = '10', 0 > '10'
+
+query III nosort
+SELECT 0 < 'a', 0 = 'a', 0 > 'a'
+
+query III nosort
+SELECT 0 < X'', 0 = X'', 0 > X''
+
+query III nosort
+SELECT 0 < X'00', 0 = X'00', 0 > X'00'
+
+query III nosort
+SELECT 0 < X'61', 0 = X'61', 0 > X'61'
+
+query III nosort
+SELECT 1 < 2, 1 = 2, 1 > 2
+
+query III nosort
+SELECT 1 < 'a', 1 = 'a', 1 > 'a'
+
+query III nosort
+SELECT 1 < X'61', 1 = X'61', 1 > X'61'
+
+query III nosort
+SELECT 1.5 < 1.5, 1.5 = 1.5, 1.5 > 1.5
+
+query III nosort
+SELECT 1.5 < 2, 1.5 = 2, 1.5 > 2
+
+query III nosort
+SELECT 1.5 < '', 1.5 = '', 1.5 > ''
+
+query III nosort
+SELECT 1.5 < '0', 1.5 = '0', 1.5 > '0'
+
+query III nosort
+SELECT 1.5 < '10', 1.5 = '10', 1.5 > '10'
+
+query III nosort
+SELECT 1.5 < 'a', 1.5 = 'a', 1.5 > 'a'
+
+query III nosort
+SELECT 1.5 < X'', 1.5 = X'', 1.5 > X''
+
+query III nosort
+SELECT 1.5 < X'00', 1.5 = X'00', 1.5 > X'00'
+
+query III nosort
+SELECT 1.5 < X'61', 1.5 = X'61', 1.5 > X'61'
+
+query III nosort
+SELECT 2 < 2, 2 = 2, 2 > 2
+
+query III nosort
+SELECT 2 < 'a', 2 = 'a', 2 > 'a'
+
+query III nosort
+SELECT 2 < X'61', 2 = X'61', 2 > X'61'
+
+query III nosort
+SELECT '' < '', '' = '', '' > ''
+
+query III nosort
+SELECT '' < '0', '' = '0', '' > '0'
+
+query III nosort
+SELECT '' < '10', '' = '10', '' > '10'
+
+query III nosort
+SELECT '' < 'a', '' = 'a', '' > 'a'
+
+query III nosort
+SELECT '' < X'', '' = X'', '' > X''
+
+query III nosort
+SELECT '' < X'00', '' = X'00', '' > X'00'
+
+query III nosort
+SELECT '' < X'61', '' = X'61', '' > X'61'
+
+query III nosort
+SELECT '0' < '0', '0' = '0', '0' > '0'
+
+query III nosort
+SELECT '0' < '10', '0' = '10', '0' > '10'
+
+query III nosort
+SELECT '0' < 'a', '0' = 'a', '0' > 'a'
+
+query III nosort
+SELECT '0' < X'', '0' = X'', '0' > X''
+
+query III nosort
+SELECT '0' < X'00', '0' = X'00', '0' > X'00'
+
+query III nosort
+SELECT '0' < X'61', '0' = X'61', '0' > X'61'
+
+query III nosort
+SELECT '10' < '10', '10' = '10', '10' > '10'
+
+query III nosort
+SELECT '10' < 'a', '10' = 'a', '10' > 'a'
+
+query III nosort
+SELECT '10' < X'', '10' = X'', '10' > X''
+
+query III nosort
+SELECT '10' < X'00', '10' = X'00', '10' > X'00'
+
+query III nosort
+SELECT '10' < X'61', '10' = X'61', '10' > X'61'
+
+query III nosort
+SELECT 'a' < 'a', 'a' = 'a', 'a' > 'a'
+
+query III nosort
+SELECT 'a' < X'61', 'a' = X'61', 'a' > X'61'
+
+query III nosort
+SELECT X'' < X'', X'' = X'', X'' > X''
+
+query III nosort
+SELECT X'' < X'00', X'' = X'00', X'' > X'00'
+
+query III nosort
+SELECT X'' < X'61', X'' = X'61', X'' > X'61'
+
+query III nosort
+SELECT X'00' < X'00', X'00' = X'00', X'00' > X'00'
+
+query III nosort
+SELECT X'00' < X'61', X'00' = X'61', X'00' > X'61'
+
+query III nosort
+SELECT X'61' < X'61', X'61' = X'61', X'61' > X'61'
+
+# Cross-type ORDER BY
+
+statement ok
+CREATE TABLE mixed (id INTEGER PRIMARY KEY, v)
+
+statement ok
+INSERT INTO mixed VALUES (1, X'61')
+
+statement ok
+INSERT INTO mixed VALUES (2, '10')
+
+statement ok
+INSERT INTO mixed VALUES (3, 2)
+
+statement ok
+INSERT INTO mixed VALUES (4, NULL)
+
+statement ok
+INSERT INTO mixed VALUES (5, '')
+
+statement ok
+INSERT INTO mixed VALUES (6, 1.5)
+
+statement ok
+INSERT INTO mixed VALUES (7, -5)
+
+statement ok
+INSERT INTO mixed VALUES (8, X'')
+
+statement ok
+INSERT INTO mixed VALUES (9, 'a')
+
+statement ok
+INSERT INTO mixed VALUES (10, 0)
+
+statement ok
+INSERT INTO mixed VALUES (11, NULL)
+
+statement ok
+INSERT INTO mixed VALUES (12, '0')
+
+statement ok
+INSERT INTO mixed VALUES (13, X'00')
+
+query ITT nosort
+SELECT id, v, TYPEOF(v) FROM mixed ORDER BY v ASC, id ASC
+
+query ITT nosort
+SELECT id, v, TYPEOF(v) FROM mixed ORDER BY v DESC, id ASC
+
+query ITT nosort
+SELECT id, v, TYPEOF(v) FROM mixed ORDER BY v ASC NULLS LAST, id ASC
+
+query ITT nosort
+SELECT id, v, TYPEOF(v) FROM mixed ORDER BY v DESC NULLS FIRST, id ASC
+
+# Empty string vs NULL
+
+statement ok
+CREATE TABLE empty_null (id INTEGER PRIMARY KEY, s TEXT)
+
+statement ok
+INSERT INTO empty_null VALUES (1, NULL)
+
+statement ok
+INSERT INTO empty_null VALUES (2, '')
+
+statement ok
+INSERT INTO empty_null VALUES (3, ' ')
+
+statement ok
+INSERT INTO empty_null VALUES (4, 'a')
+
+statement ok
+INSERT INTO empty_null VALUES (5, NULL)
+
+statement ok
+INSERT INTO empty_null VALUES (6, '')
+
+query I nosort
+SELECT COUNT(*) FROM empty_null WHERE s IS NULL
+
+query I nosort
+SELECT COUNT(*) FROM empty_null WHERE s = ''
+
+query I nosort
+SELECT COUNT(*) FROM empty_null WHERE s IS NOT NULL
+
+query I nosort
+SELECT COUNT(*) FROM empty_null WHERE s <> ''
+
+query I nosort
+SELECT COUNT(*) FROM empty_null WHERE LENGTH(s) = 0
+
+query I nosort
+SELECT COUNT(*) FROM empty_null WHERE s IS ''
+
+query I nosort
+SELECT COUNT(*) FROM empty_null WHERE s IS NOT ''

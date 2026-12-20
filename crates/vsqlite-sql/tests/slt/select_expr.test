@@ -1,0 +1,1235 @@
+# SELECT expressions, operators, scalar functions, ORDER BY, LIMIT/OFFSET, DISTINCT
+#
+
+# Arithmetic binary operators
+
+query IIIII nosort
+SELECT -7 + -3, -7 - -3, -7 * -3, -7 / -3, -7 % -3
+
+query IIIII nosort
+SELECT -7 + 2, -7 - 2, -7 * 2, -7 / 2, -7 % 2
+
+query IIIII nosort
+SELECT -7 + 4, -7 - 4, -7 * 4, -7 / 4, -7 % 4
+
+query IIIII nosort
+SELECT 0 + -3, 0 - -3, 0 * -3, 0 / -3, 0 % -3
+
+query IIIII nosort
+SELECT 0 + 2, 0 - 2, 0 * 2, 0 / 2, 0 % 2
+
+query IIIII nosort
+SELECT 0 + 4, 0 - 4, 0 * 4, 0 / 4, 0 % 4
+
+query IIIII nosort
+SELECT 5 + -3, 5 - -3, 5 * -3, 5 / -3, 5 % -3
+
+query IIIII nosort
+SELECT 5 + 2, 5 - 2, 5 * 2, 5 / 2, 5 % 2
+
+query IIIII nosort
+SELECT 5 + 4, 5 - 4, 5 * 4, 5 / 4, 5 % 4
+
+query IIIII nosort
+SELECT 13 + -3, 13 - -3, 13 * -3, 13 / -3, 13 % -3
+
+query IIIII nosort
+SELECT 13 + 2, 13 - 2, 13 * 2, 13 / 2, 13 % 2
+
+query IIIII nosort
+SELECT 13 + 4, 13 - 4, 13 * 4, 13 / 4, 13 % 4
+
+# Division and modulo by zero return NULL in SQLite
+
+query II nosort
+SELECT -5 / 0, -5 % 0
+
+query II nosort
+SELECT 0 / 0, 0 % 0
+
+query II nosort
+SELECT 7 / 0, 7 % 0
+
+# Real arithmetic and mixed int/real
+
+query R nosort
+SELECT 1.5 + 2.5
+
+query R nosort
+SELECT 5.0 - 2.25
+
+query R nosort
+SELECT 3.5 * 2.0
+
+query R nosort
+SELECT 7.0 / 2.0
+
+query R nosort
+SELECT 7 / 2.0
+
+query R nosort
+SELECT 7.0 / 2
+
+query R nosort
+SELECT -3.5 + 1
+
+query R nosort
+SELECT +3.5 * -2
+
+query R nosort
+SELECT (1.5 + 2.5) * (3.0 - 0.5)
+
+query R nosort
+SELECT 1e2 + 2e1
+
+query R nosort
+SELECT 1.25e2 - 25
+
+query R nosort
+SELECT 100.0 / 4.0 / 5.0
+
+# Unary operators and precedence
+
+query IIII nosort
+SELECT -(-10), +(-10), -(-(-10)), -(-10 + 3)
+
+query IIII nosort
+SELECT -(-1), +(-1), -(-(-1)), -(-1 + 3)
+
+query IIII nosort
+SELECT -(0), +(0), -(-(0)), -(0 + 3)
+
+query IIII nosort
+SELECT -(1), +(1), -(-(1)), -(1 + 3)
+
+query IIII nosort
+SELECT -(42), +(42), -(-(42)), -(42 + 3)
+
+query I nosort
+SELECT 2 + 3 * 4
+
+query I nosort
+SELECT (2 + 3) * 4
+
+query I nosort
+SELECT 10 - 3 - 2
+
+query I nosort
+SELECT 10 - (3 - 2)
+
+query I nosort
+SELECT 20 / 4 / 2
+
+query I nosort
+SELECT 20 / 4 * 2
+
+query I nosort
+SELECT 17 % 5 + 17 / 5 * 5
+
+query I nosort
+SELECT -2 * 3 + 4
+
+query I nosort
+SELECT 4 + -2 * 3
+
+query I nosort
+SELECT 1 + 2 * 3 - 4 / 2 % 3
+
+# Bitwise operators
+
+query II nosort
+SELECT 0 & 0, 0 | 0
+
+query II nosort
+SELECT 0 & 3, 0 | 3
+
+query II nosort
+SELECT 0 & 6, 0 | 6
+
+query II nosort
+SELECT 0 & 15, 0 | 15
+
+query II nosort
+SELECT 5 & 0, 5 | 0
+
+query II nosort
+SELECT 5 & 3, 5 | 3
+
+query II nosort
+SELECT 5 & 6, 5 | 6
+
+query II nosort
+SELECT 5 & 15, 5 | 15
+
+query II nosort
+SELECT 12 & 0, 12 | 0
+
+query II nosort
+SELECT 12 & 3, 12 | 3
+
+query II nosort
+SELECT 12 & 6, 12 | 6
+
+query II nosort
+SELECT 12 & 15, 12 | 15
+
+query II nosort
+SELECT 255 & 0, 255 | 0
+
+query II nosort
+SELECT 255 & 3, 255 | 3
+
+query II nosort
+SELECT 255 & 6, 255 | 6
+
+query II nosort
+SELECT 255 & 15, 255 | 15
+
+query II nosort
+SELECT -1 & 0, -1 | 0
+
+query II nosort
+SELECT -1 & 3, -1 | 3
+
+query II nosort
+SELECT -1 & 6, -1 | 6
+
+query II nosort
+SELECT -1 & 15, -1 | 15
+
+query II nosort
+SELECT 1 << 0, 1 >> 0
+
+query II nosort
+SELECT 1 << 1, 1 >> 1
+
+query II nosort
+SELECT 1 << 2, 1 >> 2
+
+query II nosort
+SELECT 1 << 4, 1 >> 4
+
+query II nosort
+SELECT 7 << 0, 7 >> 0
+
+query II nosort
+SELECT 7 << 1, 7 >> 1
+
+query II nosort
+SELECT 7 << 2, 7 >> 2
+
+query II nosort
+SELECT 7 << 4, 7 >> 4
+
+query II nosort
+SELECT 16 << 0, 16 >> 0
+
+query II nosort
+SELECT 16 << 1, 16 >> 1
+
+query II nosort
+SELECT 16 << 2, 16 >> 2
+
+query II nosort
+SELECT 16 << 4, 16 >> 4
+
+query II nosort
+SELECT -8 << 0, -8 >> 0
+
+query II nosort
+SELECT -8 << 1, -8 >> 1
+
+query II nosort
+SELECT -8 << 2, -8 >> 2
+
+query II nosort
+SELECT -8 << 4, -8 >> 4
+
+query II nosort
+SELECT 0 << 0, 0 >> 0
+
+query II nosort
+SELECT 0 << 1, 0 >> 1
+
+query II nosort
+SELECT 0 << 2, 0 >> 2
+
+query II nosort
+SELECT 0 << 4, 0 >> 4
+
+query I nosort
+SELECT ~0
+
+query I nosort
+SELECT ~1
+
+query I nosort
+SELECT ~-1
+
+query I nosort
+SELECT ~42
+
+query I nosort
+SELECT ~-42
+
+query I nosort
+SELECT ~255
+
+# String concatenation ||
+
+query T nosort
+SELECT 'a' || 'b'
+
+query T nosort
+SELECT 'hello' || ' ' || 'world'
+
+query T nosort
+SELECT '' || ''
+
+query T nosort
+SELECT '' || 'abc'
+
+query T nosort
+SELECT 'abc' || ''
+
+query T nosort
+SELECT 1 || 2
+
+query T nosort
+SELECT 12 || 'px'
+
+query T nosort
+SELECT 1.5 || 's'
+
+query T nosort
+SELECT NULL || 'abc'
+
+query T nosort
+SELECT 'abc' || NULL
+
+query T nosort
+SELECT NULL || NULL
+
+query T nosort
+SELECT 'x' || 'y' || 'z' || '!'
+
+# LIKE operator with and without ESCAPE
+
+query I nosort
+SELECT 'abc' LIKE 'abc'
+
+query I nosort
+SELECT 'abc' NOT LIKE 'abc'
+
+query I nosort
+SELECT 'abc' LIKE 'ABC'
+
+query I nosort
+SELECT 'abc' NOT LIKE 'ABC'
+
+query I nosort
+SELECT 'ABC' LIKE 'abc'
+
+query I nosort
+SELECT 'ABC' NOT LIKE 'abc'
+
+query I nosort
+SELECT 'abcdef' LIKE 'abc%'
+
+query I nosort
+SELECT 'abcdef' NOT LIKE 'abc%'
+
+query I nosort
+SELECT 'abcdef' LIKE '%def'
+
+query I nosort
+SELECT 'abcdef' NOT LIKE '%def'
+
+query I nosort
+SELECT 'abcdef' LIKE '%cd%'
+
+query I nosort
+SELECT 'abcdef' NOT LIKE '%cd%'
+
+query I nosort
+SELECT 'abcdef' LIKE 'a_c_e_'
+
+query I nosort
+SELECT 'abcdef' NOT LIKE 'a_c_e_'
+
+query I nosort
+SELECT 'abcdef' LIKE 'a_c_e'
+
+query I nosort
+SELECT 'abcdef' NOT LIKE 'a_c_e'
+
+query I nosort
+SELECT 'a' LIKE '%'
+
+query I nosort
+SELECT 'a' NOT LIKE '%'
+
+query I nosort
+SELECT '' LIKE '%'
+
+query I nosort
+SELECT '' NOT LIKE '%'
+
+query I nosort
+SELECT '' LIKE '_'
+
+query I nosort
+SELECT '' NOT LIKE '_'
+
+query I nosort
+SELECT 'a' LIKE '_'
+
+query I nosort
+SELECT 'a' NOT LIKE '_'
+
+query I nosort
+SELECT 'hello world' LIKE 'h%d'
+
+query I nosort
+SELECT 'hello world' NOT LIKE 'h%d'
+
+query I nosort
+SELECT 'hello world' LIKE 'h%x'
+
+query I nosort
+SELECT 'hello world' NOT LIKE 'h%x'
+
+query I nosort
+SELECT '100%' LIKE '100%'
+
+query I nosort
+SELECT '100%' NOT LIKE '100%'
+
+query I nosort
+SELECT '100a' LIKE '100%'
+
+query I nosort
+SELECT '100a' NOT LIKE '100%'
+
+query I nosort
+SELECT '100%' LIKE '100\%' ESCAPE '\'
+
+query I nosort
+SELECT '100a' LIKE '100\%' ESCAPE '\'
+
+query I nosort
+SELECT 'a_b' LIKE 'a!_b' ESCAPE '!'
+
+query I nosort
+SELECT 'axb' LIKE 'a!_b' ESCAPE '!'
+
+query I nosort
+SELECT 'a!b' LIKE 'a!!b' ESCAPE '!'
+
+query I nosort
+SELECT '50%_done' LIKE '50#%_done' ESCAPE '#'
+
+query I nosort
+SELECT '50%Xdone' LIKE '50#%_done' ESCAPE '#'
+
+query I nosort
+SELECT 'abc' LIKE 'a%' ESCAPE '!'
+
+# GLOB operator (case-sensitive)
+
+query I nosort
+SELECT 'abc' GLOB 'abc'
+
+query I nosort
+SELECT 'abc' GLOB 'ABC'
+
+query I nosort
+SELECT 'abcdef' GLOB 'abc*'
+
+query I nosort
+SELECT 'abcdef' GLOB '*def'
+
+query I nosort
+SELECT 'abcdef' GLOB 'a?c?e?'
+
+query I nosort
+SELECT 'abcdef' GLOB 'a?c?e'
+
+query I nosort
+SELECT 'a' GLOB '[abc]'
+
+query I nosort
+SELECT 'd' GLOB '[abc]'
+
+query I nosort
+SELECT 'd' GLOB '[^abc]'
+
+query I nosort
+SELECT 'a' GLOB '[^abc]'
+
+query I nosort
+SELECT '5' GLOB '[0-9]'
+
+query I nosort
+SELECT 'x' GLOB '[0-9]'
+
+query I nosort
+SELECT 'foo.txt' GLOB '*.txt'
+
+query I nosort
+SELECT 'foo.TXT' GLOB '*.txt'
+
+query I nosort
+SELECT 'foo.txt' NOT GLOB '*.rs'
+
+query I nosort
+SELECT '' GLOB '*'
+
+query I nosort
+SELECT '' GLOB '?'
+
+query I nosort
+SELECT 'a*b' GLOB 'a[*]b'
+
+# BETWEEN and NOT BETWEEN
+
+query II nosort
+SELECT -5 BETWEEN 0 AND 10, -5 NOT BETWEEN 0 AND 10
+
+query II nosort
+SELECT 0 BETWEEN 0 AND 10, 0 NOT BETWEEN 0 AND 10
+
+query II nosort
+SELECT 5 BETWEEN 0 AND 10, 5 NOT BETWEEN 0 AND 10
+
+query II nosort
+SELECT 10 BETWEEN 0 AND 10, 10 NOT BETWEEN 0 AND 10
+
+query II nosort
+SELECT 15 BETWEEN 0 AND 10, 15 NOT BETWEEN 0 AND 10
+
+query II nosort
+SELECT 'a' BETWEEN 'b' AND 'm', 'a' NOT BETWEEN 'b' AND 'm'
+
+query II nosort
+SELECT 'b' BETWEEN 'b' AND 'm', 'b' NOT BETWEEN 'b' AND 'm'
+
+query II nosort
+SELECT 'm' BETWEEN 'b' AND 'm', 'm' NOT BETWEEN 'b' AND 'm'
+
+query II nosort
+SELECT 'z' BETWEEN 'b' AND 'm', 'z' NOT BETWEEN 'b' AND 'm'
+
+query II nosort
+SELECT 'aa' BETWEEN 'b' AND 'm', 'aa' NOT BETWEEN 'b' AND 'm'
+
+# IN and NOT IN value lists
+
+query II nosort
+SELECT 0 IN (1, 3, 5), 0 NOT IN (1, 3, 5)
+
+query II nosort
+SELECT 1 IN (1, 3, 5), 1 NOT IN (1, 3, 5)
+
+query II nosort
+SELECT 2 IN (1, 3, 5), 2 NOT IN (1, 3, 5)
+
+query II nosort
+SELECT 3 IN (1, 3, 5), 3 NOT IN (1, 3, 5)
+
+query II nosort
+SELECT 4 IN (1, 3, 5), 4 NOT IN (1, 3, 5)
+
+query II nosort
+SELECT 5 IN (1, 3, 5), 5 NOT IN (1, 3, 5)
+
+query II nosort
+SELECT 'a' IN ('a', 'c'), 'a' NOT IN ('a', 'c')
+
+query II nosort
+SELECT 'b' IN ('a', 'c'), 'b' NOT IN ('a', 'c')
+
+query II nosort
+SELECT 'c' IN ('a', 'c'), 'c' NOT IN ('a', 'c')
+
+query II nosort
+SELECT 'd' IN ('a', 'c'), 'd' NOT IN ('a', 'c')
+
+query I nosort
+SELECT 1 IN (1)
+
+query I nosort
+SELECT 2 IN (1)
+
+query I nosort
+SELECT 1 IN ()
+
+query I nosort
+SELECT 1 NOT IN ()
+
+# CASE WHEN ... THEN ... ELSE ... END
+
+query T nosort
+SELECT CASE WHEN -2 < 0 THEN 'neg' WHEN -2 = 0 THEN 'zero' ELSE 'pos' END
+
+query T nosort
+SELECT CASE -2 WHEN 1 THEN 'one' WHEN 2 THEN 'two' ELSE 'other' END
+
+query T nosort
+SELECT CASE WHEN -1 < 0 THEN 'neg' WHEN -1 = 0 THEN 'zero' ELSE 'pos' END
+
+query T nosort
+SELECT CASE -1 WHEN 1 THEN 'one' WHEN 2 THEN 'two' ELSE 'other' END
+
+query T nosort
+SELECT CASE WHEN 0 < 0 THEN 'neg' WHEN 0 = 0 THEN 'zero' ELSE 'pos' END
+
+query T nosort
+SELECT CASE 0 WHEN 1 THEN 'one' WHEN 2 THEN 'two' ELSE 'other' END
+
+query T nosort
+SELECT CASE WHEN 1 < 0 THEN 'neg' WHEN 1 = 0 THEN 'zero' ELSE 'pos' END
+
+query T nosort
+SELECT CASE 1 WHEN 1 THEN 'one' WHEN 2 THEN 'two' ELSE 'other' END
+
+query T nosort
+SELECT CASE WHEN 2 < 0 THEN 'neg' WHEN 2 = 0 THEN 'zero' ELSE 'pos' END
+
+query T nosort
+SELECT CASE 2 WHEN 1 THEN 'one' WHEN 2 THEN 'two' ELSE 'other' END
+
+query T nosort
+SELECT CASE WHEN 3 < 0 THEN 'neg' WHEN 3 = 0 THEN 'zero' ELSE 'pos' END
+
+query T nosort
+SELECT CASE 3 WHEN 1 THEN 'one' WHEN 2 THEN 'two' ELSE 'other' END
+
+query T nosort
+SELECT CASE WHEN 1 = 2 THEN 'a' END
+
+query T nosort
+SELECT CASE WHEN 1 = 1 THEN 'a' WHEN 2 = 2 THEN 'b' ELSE 'c' END
+
+query T nosort
+SELECT CASE WHEN 0 THEN 'f' ELSE 't' END
+
+query T nosort
+SELECT CASE WHEN 1 THEN CASE WHEN 2 > 3 THEN 'x' ELSE 'y' END ELSE 'z' END
+
+# CAST expressions
+
+query TT nosort
+SELECT CAST(42 AS INTEGER), TYPEOF(CAST(42 AS INTEGER))
+
+query TT nosort
+SELECT CAST(42 AS REAL), TYPEOF(CAST(42 AS REAL))
+
+query TT nosort
+SELECT CAST(42 AS TEXT), TYPEOF(CAST(42 AS TEXT))
+
+query TT nosort
+SELECT CAST(42 AS NUMERIC), TYPEOF(CAST(42 AS NUMERIC))
+
+query T nosort
+SELECT TYPEOF(CAST(42 AS BLOB))
+
+query TT nosort
+SELECT CAST(-7 AS INTEGER), TYPEOF(CAST(-7 AS INTEGER))
+
+query TT nosort
+SELECT CAST(-7 AS REAL), TYPEOF(CAST(-7 AS REAL))
+
+query TT nosort
+SELECT CAST(-7 AS TEXT), TYPEOF(CAST(-7 AS TEXT))
+
+query TT nosort
+SELECT CAST(-7 AS NUMERIC), TYPEOF(CAST(-7 AS NUMERIC))
+
+query T nosort
+SELECT TYPEOF(CAST(-7 AS BLOB))
+
+query TT nosort
+SELECT CAST(0 AS INTEGER), TYPEOF(CAST(0 AS INTEGER))
+
+query TT nosort
+SELECT CAST(0 AS REAL), TYPEOF(CAST(0 AS REAL))
+
+query TT nosort
+SELECT CAST(0 AS TEXT), TYPEOF(CAST(0 AS TEXT))
+
+query TT nosort
+SELECT CAST(0 AS NUMERIC), TYPEOF(CAST(0 AS NUMERIC))
+
+query T nosort
+SELECT TYPEOF(CAST(0 AS BLOB))
+
+query TT nosort
+SELECT CAST(3.9 AS INTEGER), TYPEOF(CAST(3.9 AS INTEGER))
+
+query TT nosort
+SELECT CAST(3.9 AS REAL), TYPEOF(CAST(3.9 AS REAL))
+
+query TT nosort
+SELECT CAST(3.9 AS TEXT), TYPEOF(CAST(3.9 AS TEXT))
+
+query TT nosort
+SELECT CAST(3.9 AS NUMERIC), TYPEOF(CAST(3.9 AS NUMERIC))
+
+query T nosort
+SELECT TYPEOF(CAST(3.9 AS BLOB))
+
+query TT nosort
+SELECT CAST(-3.9 AS INTEGER), TYPEOF(CAST(-3.9 AS INTEGER))
+
+query TT nosort
+SELECT CAST(-3.9 AS REAL), TYPEOF(CAST(-3.9 AS REAL))
+
+query TT nosort
+SELECT CAST(-3.9 AS TEXT), TYPEOF(CAST(-3.9 AS TEXT))
+
+query TT nosort
+SELECT CAST(-3.9 AS NUMERIC), TYPEOF(CAST(-3.9 AS NUMERIC))
+
+query T nosort
+SELECT TYPEOF(CAST(-3.9 AS BLOB))
+
+query TT nosort
+SELECT CAST('123' AS INTEGER), TYPEOF(CAST('123' AS INTEGER))
+
+query TT nosort
+SELECT CAST('123' AS REAL), TYPEOF(CAST('123' AS REAL))
+
+query TT nosort
+SELECT CAST('123' AS TEXT), TYPEOF(CAST('123' AS TEXT))
+
+query TT nosort
+SELECT CAST('123' AS NUMERIC), TYPEOF(CAST('123' AS NUMERIC))
+
+query T nosort
+SELECT TYPEOF(CAST('123' AS BLOB))
+
+query TT nosort
+SELECT CAST('45.67' AS INTEGER), TYPEOF(CAST('45.67' AS INTEGER))
+
+query TT nosort
+SELECT CAST('45.67' AS REAL), TYPEOF(CAST('45.67' AS REAL))
+
+query TT nosort
+SELECT CAST('45.67' AS TEXT), TYPEOF(CAST('45.67' AS TEXT))
+
+query TT nosort
+SELECT CAST('45.67' AS NUMERIC), TYPEOF(CAST('45.67' AS NUMERIC))
+
+query T nosort
+SELECT TYPEOF(CAST('45.67' AS BLOB))
+
+query TT nosort
+SELECT CAST('abc' AS INTEGER), TYPEOF(CAST('abc' AS INTEGER))
+
+query TT nosort
+SELECT CAST('abc' AS REAL), TYPEOF(CAST('abc' AS REAL))
+
+query TT nosort
+SELECT CAST('abc' AS TEXT), TYPEOF(CAST('abc' AS TEXT))
+
+query TT nosort
+SELECT CAST('abc' AS NUMERIC), TYPEOF(CAST('abc' AS NUMERIC))
+
+query T nosort
+SELECT TYPEOF(CAST('abc' AS BLOB))
+
+query TT nosort
+SELECT CAST('12abc' AS INTEGER), TYPEOF(CAST('12abc' AS INTEGER))
+
+query TT nosort
+SELECT CAST('12abc' AS REAL), TYPEOF(CAST('12abc' AS REAL))
+
+query TT nosort
+SELECT CAST('12abc' AS TEXT), TYPEOF(CAST('12abc' AS TEXT))
+
+query TT nosort
+SELECT CAST('12abc' AS NUMERIC), TYPEOF(CAST('12abc' AS NUMERIC))
+
+query T nosort
+SELECT TYPEOF(CAST('12abc' AS BLOB))
+
+query TT nosort
+SELECT CAST('' AS INTEGER), TYPEOF(CAST('' AS INTEGER))
+
+query TT nosort
+SELECT CAST('' AS REAL), TYPEOF(CAST('' AS REAL))
+
+query TT nosort
+SELECT CAST('' AS TEXT), TYPEOF(CAST('' AS TEXT))
+
+query TT nosort
+SELECT CAST('' AS NUMERIC), TYPEOF(CAST('' AS NUMERIC))
+
+query T nosort
+SELECT TYPEOF(CAST('' AS BLOB))
+
+query TT nosort
+SELECT CAST(X'4142' AS INTEGER), TYPEOF(CAST(X'4142' AS INTEGER))
+
+query TT nosort
+SELECT CAST(X'4142' AS REAL), TYPEOF(CAST(X'4142' AS REAL))
+
+query TT nosort
+SELECT CAST(X'4142' AS TEXT), TYPEOF(CAST(X'4142' AS TEXT))
+
+query TT nosort
+SELECT CAST(X'4142' AS NUMERIC), TYPEOF(CAST(X'4142' AS NUMERIC))
+
+query T nosort
+SELECT TYPEOF(CAST(X'4142' AS BLOB))
+
+query TT nosort
+SELECT CAST(NULL AS INTEGER), TYPEOF(CAST(NULL AS INTEGER))
+
+query TT nosort
+SELECT CAST(NULL AS REAL), TYPEOF(CAST(NULL AS REAL))
+
+query TT nosort
+SELECT CAST(NULL AS TEXT), TYPEOF(CAST(NULL AS TEXT))
+
+query TT nosort
+SELECT CAST(NULL AS NUMERIC), TYPEOF(CAST(NULL AS NUMERIC))
+
+query T nosort
+SELECT TYPEOF(CAST(NULL AS BLOB))
+
+# Scalar functions: COALESCE, IFNULL, NULLIF
+
+query I nosort
+SELECT COALESCE(1, 2, 3)
+
+query I nosort
+SELECT COALESCE(NULL, 2, 3)
+
+query I nosort
+SELECT COALESCE(NULL, NULL, 3)
+
+query T nosort
+SELECT COALESCE(NULL, NULL)
+
+query T nosort
+SELECT COALESCE(NULL, 'ok', 'later')
+
+query I nosort
+SELECT IFNULL(10, 20)
+
+query I nosort
+SELECT IFNULL(NULL, 20)
+
+query T nosort
+SELECT IFNULL('', 'fallback')
+
+query I nosort
+SELECT NULLIF(5, 5)
+
+query I nosort
+SELECT NULLIF(5, 6)
+
+query T nosort
+SELECT NULLIF('a', 'a')
+
+query T nosort
+SELECT NULLIF('a', 'b')
+
+query T nosort
+SELECT NULLIF(NULL, 1)
+
+query T nosort
+SELECT NULLIF(1, NULL)
+
+# Scalar functions: LENGTH, ABS, LOWER, UPPER, TYPEOF
+
+query ITT nosort
+SELECT LENGTH(''), LOWER(''), UPPER('')
+
+query ITT nosort
+SELECT LENGTH('a'), LOWER('a'), UPPER('a')
+
+query ITT nosort
+SELECT LENGTH('hello'), LOWER('hello'), UPPER('hello')
+
+query ITT nosort
+SELECT LENGTH('Hello World'), LOWER('Hello World'), UPPER('Hello World')
+
+query ITT nosort
+SELECT LENGTH('12345'), LOWER('12345'), UPPER('12345')
+
+query IT nosort
+SELECT ABS(-100), TYPEOF(-100)
+
+query IT nosort
+SELECT ABS(-1), TYPEOF(-1)
+
+query IT nosort
+SELECT ABS(0), TYPEOF(0)
+
+query IT nosort
+SELECT ABS(1), TYPEOF(1)
+
+query IT nosort
+SELECT ABS(100), TYPEOF(100)
+
+query T nosort
+SELECT ABS(-3.5)
+
+query T nosort
+SELECT ABS(3.5)
+
+query T nosort
+SELECT ABS(0.0)
+
+query T nosort
+SELECT ABS(NULL)
+
+query T nosort
+SELECT LENGTH(NULL)
+
+query T nosort
+SELECT LENGTH(1234)
+
+query T nosort
+SELECT LENGTH(X'010203')
+
+query T nosort
+SELECT LOWER(NULL)
+
+query T nosort
+SELECT UPPER(NULL)
+
+query T nosort
+SELECT TYPEOF(NULL)
+
+query T nosort
+SELECT TYPEOF(1)
+
+query T nosort
+SELECT TYPEOF(1.5)
+
+query T nosort
+SELECT TYPEOF('hi')
+
+query T nosort
+SELECT TYPEOF(X'0A0B')
+
+# Scalar functions: SUBSTR, TRIM, LTRIM, RTRIM, REPLACE, INSTR
+
+query T nosort
+SELECT SUBSTR('abcdef', 1, 3)
+
+query T nosort
+SELECT SUBSTR('abcdef', 2)
+
+query T nosort
+SELECT SUBSTR('abcdef', -2)
+
+query T nosort
+SELECT SUBSTR('abcdef', -3, 2)
+
+query T nosort
+SELECT SUBSTR('abcdef', 0, 3)
+
+query T nosort
+SELECT SUBSTR('abcdef', 10, 2)
+
+query T nosort
+SELECT SUBSTR('abcdef', 2, 0)
+
+query T nosort
+SELECT SUBSTR(NULL, 1, 2)
+
+query T nosort
+SELECT TRIM('  hello  ')
+
+query T nosort
+SELECT TRIM('xxhelloxx', 'x')
+
+query T nosort
+SELECT TRIM('abhelloba', 'ab')
+
+query T nosort
+SELECT LTRIM('  hello  ')
+
+query T nosort
+SELECT LTRIM('xxhelloxx', 'x')
+
+query T nosort
+SELECT RTRIM('  hello  ')
+
+query T nosort
+SELECT RTRIM('xxhelloxx', 'x')
+
+query T nosort
+SELECT TRIM('')
+
+query T nosort
+SELECT TRIM(NULL)
+
+query T nosort
+SELECT REPLACE('hello world', 'world', 'sqlite')
+
+query T nosort
+SELECT REPLACE('aaa', 'a', 'bb')
+
+query T nosort
+SELECT REPLACE('abc', 'x', 'y')
+
+query T nosort
+SELECT REPLACE('abc', 'b', '')
+
+query T nosort
+SELECT REPLACE(NULL, 'a', 'b')
+
+query T nosort
+SELECT INSTR('hello world', 'world')
+
+query T nosort
+SELECT INSTR('hello world', 'xyz')
+
+query T nosort
+SELECT INSTR('hello world', 'o')
+
+query T nosort
+SELECT INSTR('hello', '')
+
+query T nosort
+SELECT INSTR('', 'a')
+
+query T nosort
+SELECT INSTR(NULL, 'a')
+
+# Scalar functions: ROUND, HEX, ZEROBLOB, multi-arg MIN/MAX
+
+query R nosort
+SELECT ROUND(3.14159)
+
+query R nosort
+SELECT ROUND(3.14159, 2)
+
+query R nosort
+SELECT ROUND(3.14159, 4)
+
+query R nosort
+SELECT ROUND(-2.7)
+
+query R nosort
+SELECT ROUND(-2.75, 1)
+
+query R nosort
+SELECT ROUND(10.0, 0)
+
+query T nosort
+SELECT ROUND(NULL)
+
+query T nosort
+SELECT HEX('AB')
+
+query T nosort
+SELECT HEX(X'010AFF')
+
+query T nosort
+SELECT HEX('')
+
+query T nosort
+SELECT HEX(ZEROBLOB(0))
+
+query T nosort
+SELECT HEX(ZEROBLOB(4))
+
+query I nosort
+SELECT LENGTH(ZEROBLOB(5))
+
+query T nosort
+SELECT TYPEOF(ZEROBLOB(3))
+
+query I nosort
+SELECT MIN(3, 1, 2)
+
+query I nosort
+SELECT MAX(3, 1, 2)
+
+query I nosort
+SELECT MIN(-5, 0, 5)
+
+query I nosort
+SELECT MAX(-5, 0, 5)
+
+query T nosort
+SELECT MIN('b', 'a', 'c')
+
+query T nosort
+SELECT MAX('b', 'a', 'c')
+
+query T nosort
+SELECT MIN(1, NULL, 2)
+
+query T nosort
+SELECT MAX(1, NULL, 2)
+
+query I nosort
+SELECT MIN(10, 20)
+
+query I nosort
+SELECT MAX(10, 20)
+
+# Table for ORDER BY, LIMIT, OFFSET, DISTINCT
+
+statement ok
+CREATE TABLE items (id INTEGER PRIMARY KEY, cat TEXT, val INTEGER, label TEXT)
+
+statement ok
+INSERT INTO items VALUES (1, 'a', 30, 'x')
+
+statement ok
+INSERT INTO items VALUES (2, 'b', 10, 'y')
+
+statement ok
+INSERT INTO items VALUES (3, 'a', 20, 'z')
+
+statement ok
+INSERT INTO items VALUES (4, 'c', NULL, 'w')
+
+statement ok
+INSERT INTO items VALUES (5, 'b', 10, 'v')
+
+statement ok
+INSERT INTO items VALUES (6, 'a', NULL, 'u')
+
+statement ok
+INSERT INTO items VALUES (7, 'c', 40, 't')
+
+statement ok
+INSERT INTO items VALUES (8, 'b', 50, 's')
+
+statement ok
+INSERT INTO items VALUES (9, 'd', 20, NULL)
+
+statement ok
+INSERT INTO items VALUES (10, 'a', 30, 'x')
+
+# ORDER BY ASC, DESC, NULLS FIRST, NULLS LAST
+
+query II nosort
+SELECT id, val FROM items ORDER BY val ASC, id ASC
+
+query II nosort
+SELECT id, val FROM items ORDER BY val DESC, id ASC
+
+query II nosort
+SELECT id, val FROM items ORDER BY val ASC NULLS FIRST, id ASC
+
+query II nosort
+SELECT id, val FROM items ORDER BY val ASC NULLS LAST, id ASC
+
+query II nosort
+SELECT id, val FROM items ORDER BY val DESC NULLS FIRST, id ASC
+
+query II nosort
+SELECT id, val FROM items ORDER BY val DESC NULLS LAST, id ASC
+
+query IT nosort
+SELECT id, label FROM items ORDER BY label ASC NULLS FIRST, id ASC
+
+query IT nosort
+SELECT id, label FROM items ORDER BY label DESC NULLS LAST, id ASC
+
+query TI nosort
+SELECT cat, val FROM items ORDER BY cat ASC, val DESC NULLS LAST, id ASC
+
+query II nosort
+SELECT id, val FROM items ORDER BY COALESCE(val, -1) ASC, id ASC
+
+query II nosort
+SELECT id, val FROM items ORDER BY 2 ASC NULLS LAST, 1 DESC
+
+query IT nosort
+SELECT id, cat FROM items ORDER BY id DESC
+
+# LIMIT and OFFSET
+
+query I nosort
+SELECT id FROM items ORDER BY id ASC LIMIT 0
+
+query I nosort
+SELECT id FROM items ORDER BY id ASC LIMIT 1
+
+query I nosort
+SELECT id FROM items ORDER BY id ASC LIMIT 3
+
+query I nosort
+SELECT id FROM items ORDER BY id ASC LIMIT 5
+
+query I nosort
+SELECT id FROM items ORDER BY id ASC LIMIT 10
+
+query I nosort
+SELECT id FROM items ORDER BY id ASC LIMIT 20
+
+query I nosort
+SELECT id FROM items ORDER BY id ASC LIMIT 3 OFFSET 0
+
+query I nosort
+SELECT id FROM items ORDER BY id ASC LIMIT 3 OFFSET 1
+
+query I nosort
+SELECT id FROM items ORDER BY id ASC LIMIT 3 OFFSET 3
+
+query I nosort
+SELECT id FROM items ORDER BY id ASC LIMIT 3 OFFSET 5
+
+query I nosort
+SELECT id FROM items ORDER BY id ASC LIMIT 3 OFFSET 9
+
+query I nosort
+SELECT id FROM items ORDER BY id ASC LIMIT 3 OFFSET 10
+
+query I nosort
+SELECT id FROM items ORDER BY id ASC LIMIT 3 OFFSET 15
+
+query I nosort
+SELECT id FROM items ORDER BY id ASC LIMIT -1 OFFSET 7
+
+query I nosort
+SELECT id FROM items ORDER BY id ASC LIMIT 2, 4
+
+# DISTINCT
+
+query T nosort
+SELECT DISTINCT cat FROM items ORDER BY cat ASC
+
+query I nosort
+SELECT DISTINCT val FROM items ORDER BY val ASC NULLS FIRST
+
+query TI nosort
+SELECT DISTINCT cat, val FROM items ORDER BY cat ASC, val ASC NULLS FIRST
+
+query T rowsort
+SELECT DISTINCT label FROM items
+
+query T nosort
+SELECT DISTINCT cat FROM items ORDER BY cat DESC LIMIT 2 OFFSET 1
+
+query I nosort
+SELECT DISTINCT 1 FROM items
+
+# Error cases in expressions
+
+statement error
+SELECT 1 +
+
+statement error
+SELECT FROM items
+
+statement error
+SELECT nonexistent_col FROM items
+
+statement error
+SELECT id FROM no_such_table
+
+statement error
+SELECT ROUND(1, 2, 3)

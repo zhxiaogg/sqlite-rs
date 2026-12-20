@@ -90,6 +90,11 @@ pub enum BoundExpr {
         affinity: Affinity,
         target_type: String,
     },
+    /// Implicit SQLite3 comparison-affinity coercion (Section 4.2).
+    AffinityCoerce {
+        expr: Box<BoundExpr>,
+        affinity: Affinity,
+    },
     FunctionCall {
         name: String,
         args: Vec<BoundExpr>,
@@ -128,6 +133,8 @@ pub struct BoundTable {
     pub ipk_index: Option<usize>,
     /// Secondary indexes defined on this table.
     pub indexes: Vec<BoundIndex>,
+    /// Table-level and column-level `UNIQUE` / non-IPK `PRIMARY KEY` column-index tuples.
+    pub unique_constraints: Vec<Vec<usize>>,
 }
 
 /// Bound column metadata including affinity, constraints, and optional default expression.
@@ -464,7 +471,7 @@ struct ScopeSource {
     alias: String,
     has_explicit_alias: bool,
     slot_offset: usize,
-    columns: Vec<(String, bool)>,
+    columns: Vec<(String, bool, Option<Affinity>)>,
     source_idx: usize,
     has_rowid: bool,
 }
@@ -474,6 +481,8 @@ struct ScopeSource {
 struct BindScope {
     sources: Vec<ScopeSource>,
     total_slots: usize,
+    /// `(right_source_idx, lowercase_col_name)` pairs hidden from unqualified lookup by `USING`.
+    using_hidden: Vec<(usize, String)>,
 }
 
 impl BindScope {
@@ -483,13 +492,31 @@ impl BindScope {
         s
     }
 
+    fn is_using_hidden(&self, source_idx: usize, column: &str) -> bool {
+        self.using_hidden
+            .iter()
+            .any(|(si, name)| *si == source_idx && name.eq_ignore_ascii_case(column))
+    }
+
+    fn slot_affinity(&self, slot: usize) -> Option<Affinity> {
+        for src in &self.sources {
+            if slot >= src.slot_offset && slot < src.slot_offset + src.columns.len() {
+                return src.columns[slot - src.slot_offset].2;
+            }
+        }
+        None
+    }
+
     fn push_source(&mut self, src: &BoundTableSource, has_explicit_alias: bool) {
         match src {
             BoundTableSource::Table(t) => self.push_table(t, has_explicit_alias),
             BoundTableSource::Subquery { alias, columns, .. } => {
                 let source_idx = self.sources.len();
                 let slot_offset = self.total_slots;
-                let cols = columns.iter().map(|c| (c.clone(), false)).collect::<Vec<_>>();
+                let cols = columns
+                    .iter()
+                    .map(|c| (c.clone(), false, None))
+                    .collect::<Vec<_>>();
                 self.total_slots += cols.len();
                 self.sources.push(ScopeSource {
                     table_name: alias.clone(),
@@ -510,7 +537,7 @@ impl BindScope {
         let cols = tbl
             .columns
             .iter()
-            .map(|c| (c.name.clone(), c.is_integer_primary_key))
+            .map(|c| (c.name.clone(), c.is_integer_primary_key, Some(c.affinity)))
             .collect::<Vec<_>>();
         self.total_slots += cols.len();
         self.sources.push(ScopeSource {
@@ -540,7 +567,7 @@ impl BindScope {
 
     fn resolve_in_source(&self, src: &ScopeSource, column: &str) -> Option<ColumnTarget> {
         let single = self.is_single_table();
-        for (idx, (col_name, is_ipk)) in src.columns.iter().enumerate() {
+        for (idx, (col_name, is_ipk, _)) in src.columns.iter().enumerate() {
             if col_name.eq_ignore_ascii_case(column) {
                 if *is_ipk && single {
                     return Some(ColumnTarget::Rowid);
@@ -583,6 +610,9 @@ impl BindScope {
         } else {
             let mut found: Option<ColumnTarget> = None;
             for src in &self.sources {
+                if self.is_using_hidden(src.source_idx, column) {
+                    continue;
+                }
                 if let Some(target) = self.resolve_in_source(src, column) {
                     if found.is_some() {
                         return Err(SqlError::Bind(format!("ambiguous column name: {column}")));
@@ -597,7 +627,10 @@ impl BindScope {
     fn expand_all_wildcards(&self, out: &mut Vec<BoundProjection>) {
         let single = self.is_single_table();
         for src in &self.sources {
-            for (idx, (col_name, is_ipk)) in src.columns.iter().enumerate() {
+            for (idx, (col_name, is_ipk, _)) in src.columns.iter().enumerate() {
+                if self.is_using_hidden(src.source_idx, col_name) {
+                    continue;
+                }
                 let target = if *is_ipk && single {
                     ColumnTarget::Rowid
                 } else {
@@ -621,7 +654,7 @@ impl BindScope {
         for src in &self.sources {
             if Self::matches_qualifier(src, qualifier) {
                 matched = true;
-                for (idx, (col_name, is_ipk)) in src.columns.iter().enumerate() {
+                for (idx, (col_name, is_ipk, _)) in src.columns.iter().enumerate() {
                     let target = if *is_ipk && single {
                         ColumnTarget::Rowid
                     } else {
@@ -721,6 +754,7 @@ pub fn resolve_bound_table(
             columns: cols,
             ipk_index: None,
             indexes: Vec::new(),
+            unique_constraints: Vec::new(),
         });
     }
 
@@ -780,6 +814,38 @@ fn build_bound_table(
         }
     }
 
+    let mut unique_constraints: Vec<Vec<usize>> = Vec::new();
+    for (idx, col) in schema.columns.iter().enumerate() {
+        if col.unique || (col.is_primary_key && !col.is_integer_primary_key) {
+            unique_constraints.push(vec![idx]);
+        }
+    }
+    for tc in &schema.ddl.constraints {
+        let cols_opt = match tc {
+            crate::ast::TableConstraint::PrimaryKey(c)
+            | crate::ast::TableConstraint::Unique(c) => Some(c),
+            _ => None,
+        };
+        if let Some(cnames) = cols_opt {
+            let mut idxs = Vec::with_capacity(cnames.len());
+            for cname in cnames {
+                if let Some(pos) = columns
+                    .iter()
+                    .position(|bc| bc.name.eq_ignore_ascii_case(cname))
+                {
+                    idxs.push(pos);
+                }
+            }
+            if idxs.len() == cnames.len() && !idxs.is_empty() {
+                // Single INTEGER PRIMARY KEY is already enforced via rowid uniqueness.
+                let is_single_ipk = idxs.len() == 1 && columns[idxs[0]].is_integer_primary_key;
+                if !is_single_ipk && !unique_constraints.contains(&idxs) {
+                    unique_constraints.push(idxs);
+                }
+            }
+        }
+    }
+
     Ok(BoundTable {
         name: schema.name.clone(),
         alias: alias.unwrap_or(&schema.name).to_string(),
@@ -787,6 +853,7 @@ fn build_bound_table(
         columns,
         ipk_index,
         indexes,
+        unique_constraints,
     })
 }
 
@@ -1051,7 +1118,7 @@ fn bind_compound_order_by(
         slot_offset: 0,
         columns: projections
             .iter()
-            .map(|p| (p.name.clone(), false))
+            .map(|p| (p.name.clone(), false, None))
             .collect(),
         source_idx: 0,
         has_rowid: false,
@@ -1309,6 +1376,11 @@ fn bind_join_clause(
                         right: Box::new(eq),
                     },
                 });
+            }
+            for col in cols {
+                scope
+                    .using_hidden
+                    .push((right_source_idx, col.to_ascii_lowercase()));
             }
             combined
         }
@@ -1849,25 +1921,42 @@ fn bind_expr_core(
                 view_stack,
             )?),
         }),
-        Expr::BinaryOp { left, op, right } => Ok(BoundExpr::BinaryOp {
-            left: Box::new(bind_expr_core(
+        Expr::BinaryOp { left, op, right } => {
+            let mut l = bind_expr_core(
                 left,
                 scope,
                 alias_fallback,
                 catalog,
                 params,
                 view_stack,
-            )?),
-            op: *op,
-            right: Box::new(bind_expr_core(
+            )?;
+            let mut r = bind_expr_core(
                 right,
                 scope,
                 alias_fallback,
                 catalog,
                 params,
                 view_stack,
-            )?),
-        }),
+            )?;
+            if matches!(
+                op,
+                BinaryOp::Eq
+                    | BinaryOp::Ne
+                    | BinaryOp::Lt
+                    | BinaryOp::Le
+                    | BinaryOp::Gt
+                    | BinaryOp::Ge
+                    | BinaryOp::Is
+                    | BinaryOp::IsNot
+            ) {
+                apply_comparison_affinity(&mut l, &mut r, scope);
+            }
+            Ok(BoundExpr::BinaryOp {
+                left: Box::new(l),
+                op: *op,
+                right: Box::new(r),
+            })
+        }
         Expr::IsNull { expr, negated } => Ok(BoundExpr::IsNull {
             expr: Box::new(bind_expr_core(
                 expr,
@@ -2108,6 +2197,52 @@ fn bind_expr_core(
     }
 }
 
+fn expr_comparison_affinity(expr: &BoundExpr, scope: &BindScope) -> Option<Affinity> {
+    match expr {
+        BoundExpr::Column(ColumnTarget::Rowid | ColumnTarget::TableRowid(_)) => {
+            Some(Affinity::Integer)
+        }
+        BoundExpr::Column(ColumnTarget::Slot(slot)) => scope.slot_affinity(*slot),
+        BoundExpr::Cast { affinity, .. } => Some(*affinity),
+        _ => None,
+    }
+}
+
+fn is_numeric_affinity(aff: Option<Affinity>) -> bool {
+    matches!(
+        aff,
+        Some(Affinity::Integer | Affinity::Real | Affinity::Numeric)
+    )
+}
+
+fn wrap_with_affinity(expr: &mut BoundExpr, affinity: Affinity) {
+    if let BoundExpr::Literal(v) = expr {
+        let coerced = affinity.apply(std::mem::replace(v, Value::Null));
+        *v = coerced;
+    } else {
+        let inner = std::mem::replace(expr, BoundExpr::Literal(Value::Null));
+        *expr = BoundExpr::AffinityCoerce {
+            expr: Box::new(inner),
+            affinity,
+        };
+    }
+}
+
+/// Applies SQLite3 Section 4.2 comparison-affinity rules to a binary comparison.
+fn apply_comparison_affinity(left: &mut BoundExpr, right: &mut BoundExpr, scope: &BindScope) {
+    let la = expr_comparison_affinity(left, scope);
+    let ra = expr_comparison_affinity(right, scope);
+    if is_numeric_affinity(la) && !is_numeric_affinity(ra) {
+        wrap_with_affinity(right, Affinity::Numeric);
+    } else if is_numeric_affinity(ra) && !is_numeric_affinity(la) {
+        wrap_with_affinity(left, Affinity::Numeric);
+    } else if la == Some(Affinity::Text) && ra.is_none() {
+        wrap_with_affinity(right, Affinity::Text);
+    } else if ra == Some(Affinity::Text) && la.is_none() {
+        wrap_with_affinity(left, Affinity::Text);
+    }
+}
+
 fn is_aggregate_call(name: &str, arg_count: usize, is_wildcard: bool) -> bool {
     match name {
         "COUNT" | "SUM" | "TOTAL" | "AVG" | "GROUP_CONCAT" => true,
@@ -2126,7 +2261,8 @@ fn expr_contains_aggregate(expr: &BoundExpr) -> bool {
         | BoundExpr::Exists { .. } => false,
         BoundExpr::UnaryOp { expr, .. }
         | BoundExpr::IsNull { expr, .. }
-        | BoundExpr::Cast { expr, .. } => expr_contains_aggregate(expr),
+        | BoundExpr::Cast { expr, .. }
+        | BoundExpr::AffinityCoerce { expr, .. } => expr_contains_aggregate(expr),
         BoundExpr::BinaryOp { left, right, .. } => {
             expr_contains_aggregate(left) || expr_contains_aggregate(right)
         }
@@ -2302,6 +2438,10 @@ fn rewrite_aggregates(
             expr: Box::new(rewrite_aggregates(expr, base_slot, agg_calls, inside_agg)?),
             affinity: *affinity,
             target_type: target_type.clone(),
+        }),
+        BoundExpr::AffinityCoerce { expr, affinity } => Ok(BoundExpr::AffinityCoerce {
+            expr: Box::new(rewrite_aggregates(expr, base_slot, agg_calls, inside_agg)?),
+            affinity: *affinity,
         }),
         BoundExpr::FunctionCall {
             name,

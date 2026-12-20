@@ -1,0 +1,970 @@
+# JOIN variants, self-joins, multi-way joins, derived tables, IN/NOT IN/EXISTS/scalar subqueries
+#
+
+# Schema and seed data
+
+statement ok
+CREATE TABLE dept (did INTEGER PRIMARY KEY, dname TEXT, loc TEXT)
+
+statement ok
+CREATE TABLE emp (eid INTEGER PRIMARY KEY, ename TEXT, did INTEGER, mgr INTEGER, sal INTEGER)
+
+statement ok
+CREATE TABLE proj (pid INTEGER PRIMARY KEY, pname TEXT, did INTEGER, budget INTEGER)
+
+statement ok
+CREATE TABLE assign (eid INTEGER, pid INTEGER, hrs INTEGER)
+
+statement ok
+INSERT INTO dept VALUES (1, 'eng', 'sf')
+
+statement ok
+INSERT INTO dept VALUES (2, 'sales', 'nyc')
+
+statement ok
+INSERT INTO dept VALUES (3, 'hr', 'sf')
+
+statement ok
+INSERT INTO dept VALUES (4, 'ops', 'sea')
+
+statement ok
+INSERT INTO dept VALUES (5, 'empty', 'la')
+
+statement ok
+INSERT INTO emp VALUES (1, 'alice', 1, NULL, 150)
+
+statement ok
+INSERT INTO emp VALUES (2, 'bob', 1, 1, 120)
+
+statement ok
+INSERT INTO emp VALUES (3, 'carol', 2, 1, 110)
+
+statement ok
+INSERT INTO emp VALUES (4, 'dave', 2, 3, 95)
+
+statement ok
+INSERT INTO emp VALUES (5, 'eve', 3, 1, 100)
+
+statement ok
+INSERT INTO emp VALUES (6, 'frank', NULL, 1, 80)
+
+statement ok
+INSERT INTO emp VALUES (7, 'grace', 1, 2, 105)
+
+statement ok
+INSERT INTO emp VALUES (8, 'heidi', 4, 1, 90)
+
+statement ok
+INSERT INTO proj VALUES (10, 'alpha', 1, 500)
+
+statement ok
+INSERT INTO proj VALUES (20, 'beta', 1, 300)
+
+statement ok
+INSERT INTO proj VALUES (30, 'gamma', 2, 200)
+
+statement ok
+INSERT INTO proj VALUES (40, 'delta', 4, 400)
+
+statement ok
+INSERT INTO proj VALUES (50, 'omega', NULL, 100)
+
+statement ok
+INSERT INTO assign VALUES (1, 10, 40)
+
+statement ok
+INSERT INTO assign VALUES (2, 10, 30)
+
+statement ok
+INSERT INTO assign VALUES (2, 20, 20)
+
+statement ok
+INSERT INTO assign VALUES (3, 30, 50)
+
+statement ok
+INSERT INTO assign VALUES (4, 30, 10)
+
+statement ok
+INSERT INTO assign VALUES (7, 20, 35)
+
+statement ok
+INSERT INTO assign VALUES (8, 40, 25)
+
+statement ok
+INSERT INTO assign VALUES (1, 50, 15)
+
+# INNER JOIN with ON and USING
+
+query TT rowsort
+SELECT e.ename, d.dname FROM emp e INNER JOIN dept d ON e.did = d.did
+
+query TT rowsort
+SELECT e.ename, d.dname FROM emp e INNER JOIN dept d ON e.did < d.did
+
+query TT rowsort
+SELECT e.ename, d.dname FROM emp e INNER JOIN dept d ON e.did > d.did
+
+query TT rowsort
+SELECT e.ename, d.dname FROM emp e INNER JOIN dept d ON e.did <= d.did
+
+query TT rowsort
+SELECT e.ename, d.dname FROM emp e INNER JOIN dept d ON e.did >= d.did
+
+query TT nosort
+SELECT e.ename, d.dname FROM emp e JOIN dept d ON e.did = d.did ORDER BY e.eid
+
+query TT nosort
+SELECT e.ename, d.dname FROM emp e INNER JOIN dept d USING (did) ORDER BY e.eid
+
+query TTI nosort
+SELECT e.ename, d.dname, e.sal FROM emp e JOIN dept d ON e.did = d.did AND e.sal >= 100 ORDER BY e.eid
+
+query TT nosort
+SELECT e.ename, d.dname FROM emp e JOIN dept d ON e.did = d.did WHERE d.loc = 'sf' ORDER BY e.eid
+
+# LEFT JOIN with ON and USING
+
+query TT nosort
+SELECT e.ename, d.dname FROM emp e LEFT JOIN dept d ON e.did = d.did ORDER BY e.eid
+
+query TT nosort
+SELECT e.ename, d.dname FROM emp e LEFT OUTER JOIN dept d ON e.did = d.did ORDER BY e.eid
+
+query TT nosort
+SELECT e.ename, d.dname FROM emp e LEFT JOIN dept d USING (did) ORDER BY e.eid
+
+query TT nosort
+SELECT d.dname, e.ename FROM dept d LEFT JOIN emp e ON d.did = e.did ORDER BY d.did, e.eid
+
+query TT nosort
+SELECT d.dname, e.ename FROM dept d LEFT JOIN emp e ON d.did = e.did AND e.sal > 110 ORDER BY d.did, e.eid
+
+query T nosort
+SELECT d.dname FROM dept d LEFT JOIN emp e ON d.did = e.did WHERE e.eid IS NULL ORDER BY d.did
+
+query T nosort
+SELECT e.ename FROM emp e LEFT JOIN dept d ON e.did = d.did WHERE d.did IS NULL ORDER BY e.eid
+
+query TT nosort
+SELECT p.pname, d.dname FROM proj p LEFT JOIN dept d ON p.did = d.did ORDER BY p.pid
+
+query TT nosort
+SELECT d.dname, p.pname FROM dept d LEFT JOIN proj p ON d.did = p.did ORDER BY d.did, p.pid
+
+# CROSS JOIN and comma join
+
+query I nosort
+SELECT COUNT(*) FROM emp CROSS JOIN dept
+
+query I nosort
+SELECT COUNT(*) FROM emp, dept
+
+query TT nosort
+SELECT e.ename, d.dname FROM emp e CROSS JOIN dept d WHERE e.eid <= 2 AND d.did <= 3 ORDER BY e.eid, d.did
+
+query TT rowsort
+SELECT e.ename, d.dname FROM emp e, dept d WHERE e.did = d.did
+
+query I nosort
+SELECT COUNT(*) FROM dept CROSS JOIN proj WHERE dept.did = proj.did
+
+# NATURAL JOIN and NATURAL LEFT JOIN
+
+query IT nosort
+SELECT did, ename FROM emp INNER JOIN dept USING (did) ORDER BY eid
+
+query IT nosort
+SELECT did, ename FROM emp LEFT JOIN dept USING (did) ORDER BY eid
+
+query IT nosort
+SELECT did, pname FROM proj INNER JOIN dept USING (did) ORDER BY pid
+
+query IT nosort
+SELECT did, pname FROM proj LEFT JOIN dept USING (did) ORDER BY pid
+
+query IT rowsort
+SELECT eid, pid FROM emp INNER JOIN assign USING (eid)
+
+query IT rowsort
+SELECT eid, pid FROM emp LEFT JOIN assign USING (eid)
+
+query I nosort
+SELECT COUNT(*) FROM dept INNER JOIN emp USING (did)
+
+query I nosort
+SELECT COUNT(*) FROM dept LEFT JOIN emp USING (did)
+
+# Self-joins
+
+query TT nosort
+SELECT e.ename, m.ename FROM emp e LEFT JOIN emp m ON e.mgr = m.eid ORDER BY e.eid
+
+query TT nosort
+SELECT e.ename, m.ename FROM emp e INNER JOIN emp m ON e.mgr = m.eid ORDER BY e.eid
+
+query TT nosort
+SELECT e.ename, m.ename FROM emp e JOIN emp m ON e.mgr = m.eid WHERE e.sal > m.sal ORDER BY e.eid
+
+query TT rowsort
+SELECT a.ename, b.ename FROM emp a JOIN emp b ON a.did = b.did AND a.eid < b.eid
+
+query TT rowsort
+SELECT a.ename, b.ename FROM emp a JOIN emp b ON a.mgr = b.mgr AND a.eid < b.eid
+
+# 3-way and 4-way joins
+
+query TTT nosort
+SELECT e.ename, p.pname, d.dname FROM emp e JOIN assign a ON e.eid = a.eid JOIN proj p ON a.pid = p.pid LEFT JOIN dept d ON p.did = d.did ORDER BY e.eid, p.pid
+
+query TTTI nosort
+SELECT e.ename, d.dname, p.pname, a.hrs FROM emp e JOIN dept d ON e.did = d.did JOIN assign a ON e.eid = a.eid JOIN proj p ON a.pid = p.pid ORDER BY e.eid, p.pid
+
+query TTT nosort
+SELECT e.ename, d.dname, p.pname FROM emp e LEFT JOIN dept d ON e.did = d.did LEFT JOIN proj p ON d.did = p.did ORDER BY e.eid, p.pid NULLS FIRST
+
+query TTI rowsort
+SELECT d.dname, p.pname, a.hrs FROM dept d JOIN proj p ON d.did = p.did JOIN assign a ON p.pid = a.pid
+
+query TII rowsort
+SELECT e.ename, a.pid, p.budget FROM emp e JOIN assign a ON e.eid = a.eid JOIN proj p ON a.pid = p.pid WHERE p.budget >= 300
+
+query TT nosort
+SELECT DISTINCT e.ename, d.dname FROM emp e JOIN assign a ON e.eid = a.eid JOIN proj p ON a.pid = p.pid JOIN dept d ON p.did = d.did ORDER BY e.ename, d.dname
+
+# Derived tables (subqueries in FROM)
+
+query TI nosort
+SELECT sub.ename, sub.sal FROM (SELECT ename, sal FROM emp WHERE sal >= 100) AS sub ORDER BY sub.sal DESC, sub.ename
+
+query II nosort
+SELECT sub.did, sub.cnt FROM (SELECT did, COUNT(*) AS cnt FROM emp WHERE did IS NOT NULL GROUP BY did) AS sub ORDER BY sub.did
+
+query TT nosort
+SELECT e.ename, d.dname FROM (SELECT eid, ename, did FROM emp WHERE did IN (1, 2)) e JOIN (SELECT did, dname FROM dept) d ON e.did = d.did ORDER BY e.eid
+
+query I nosort
+SELECT COUNT(*) FROM (SELECT DISTINCT did FROM emp) s
+
+query I nosort
+SELECT MAX(s.total_hrs) FROM (SELECT eid, SUM(hrs) AS total_hrs FROM assign GROUP BY eid) s
+
+query TI nosort
+SELECT s.ename, s.double_sal FROM (SELECT ename, sal * 2 AS double_sal FROM emp) s WHERE s.double_sal > 200 ORDER BY s.ename
+
+query I nosort
+SELECT x.a FROM (SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3) x ORDER BY x.a
+
+query TI nosort
+SELECT d.dname, s.cnt FROM dept d LEFT JOIN (SELECT did, COUNT(*) AS cnt FROM emp GROUP BY did) s ON d.did = s.did ORDER BY d.did
+
+# IN (SELECT ...) and NOT IN (SELECT ...) with and without NULL
+
+query T nosort
+SELECT ename FROM emp WHERE did IN (SELECT did FROM proj WHERE did IS NOT NULL) ORDER BY eid
+
+query T nosort
+SELECT ename FROM emp WHERE did NOT IN (SELECT did FROM proj WHERE did IS NOT NULL) ORDER BY eid
+
+query T nosort
+SELECT ename FROM emp WHERE did IN (SELECT did FROM proj WHERE 1 = 1) ORDER BY eid
+
+query T nosort
+SELECT ename FROM emp WHERE did NOT IN (SELECT did FROM proj WHERE 1 = 1) ORDER BY eid
+
+query T nosort
+SELECT ename FROM emp WHERE did IN (SELECT did FROM proj WHERE did = 1) ORDER BY eid
+
+query T nosort
+SELECT ename FROM emp WHERE did NOT IN (SELECT did FROM proj WHERE did = 1) ORDER BY eid
+
+query T nosort
+SELECT ename FROM emp WHERE did IN (SELECT did FROM proj WHERE did IN (1, 2)) ORDER BY eid
+
+query T nosort
+SELECT ename FROM emp WHERE did NOT IN (SELECT did FROM proj WHERE did IN (1, 2)) ORDER BY eid
+
+query T nosort
+SELECT ename FROM emp WHERE did IN (SELECT did FROM proj WHERE did = 99) ORDER BY eid
+
+query T nosort
+SELECT ename FROM emp WHERE did NOT IN (SELECT did FROM proj WHERE did = 99) ORDER BY eid
+
+query I nosort
+SELECT 1 IN (SELECT did FROM emp WHERE did IS NOT NULL)
+
+query I nosort
+SELECT 1 IN (SELECT did FROM emp)
+
+query I nosort
+SELECT 1 NOT IN (SELECT did FROM emp WHERE did IS NOT NULL)
+
+query I nosort
+SELECT 1 NOT IN (SELECT did FROM emp)
+
+query I nosort
+SELECT 2 IN (SELECT did FROM emp WHERE did IS NOT NULL)
+
+query I nosort
+SELECT 2 IN (SELECT did FROM emp)
+
+query I nosort
+SELECT 2 NOT IN (SELECT did FROM emp WHERE did IS NOT NULL)
+
+query I nosort
+SELECT 2 NOT IN (SELECT did FROM emp)
+
+query I nosort
+SELECT 3 IN (SELECT did FROM emp WHERE did IS NOT NULL)
+
+query I nosort
+SELECT 3 IN (SELECT did FROM emp)
+
+query I nosort
+SELECT 3 NOT IN (SELECT did FROM emp WHERE did IS NOT NULL)
+
+query I nosort
+SELECT 3 NOT IN (SELECT did FROM emp)
+
+query I nosort
+SELECT 4 IN (SELECT did FROM emp WHERE did IS NOT NULL)
+
+query I nosort
+SELECT 4 IN (SELECT did FROM emp)
+
+query I nosort
+SELECT 4 NOT IN (SELECT did FROM emp WHERE did IS NOT NULL)
+
+query I nosort
+SELECT 4 NOT IN (SELECT did FROM emp)
+
+query I nosort
+SELECT 5 IN (SELECT did FROM emp WHERE did IS NOT NULL)
+
+query I nosort
+SELECT 5 IN (SELECT did FROM emp)
+
+query I nosort
+SELECT 5 NOT IN (SELECT did FROM emp WHERE did IS NOT NULL)
+
+query I nosort
+SELECT 5 NOT IN (SELECT did FROM emp)
+
+query I nosort
+SELECT 6 IN (SELECT did FROM emp WHERE did IS NOT NULL)
+
+query I nosort
+SELECT 6 IN (SELECT did FROM emp)
+
+query I nosort
+SELECT 6 NOT IN (SELECT did FROM emp WHERE did IS NOT NULL)
+
+query I nosort
+SELECT 6 NOT IN (SELECT did FROM emp)
+
+query T nosort
+SELECT ename FROM emp WHERE eid IN (SELECT eid FROM assign WHERE hrs >= 30) ORDER BY eid
+
+query T nosort
+SELECT ename FROM emp WHERE eid NOT IN (SELECT eid FROM assign) ORDER BY eid
+
+query T nosort
+SELECT pname FROM proj WHERE pid IN (SELECT pid FROM assign WHERE eid = 2) ORDER BY pid
+
+query T nosort
+SELECT pname FROM proj WHERE pid NOT IN (SELECT pid FROM assign WHERE eid = 2) ORDER BY pid
+
+query T nosort
+SELECT dname FROM dept WHERE did IN (SELECT did FROM emp WHERE sal > 110) ORDER BY did
+
+query T nosort
+SELECT dname FROM dept WHERE did NOT IN (SELECT did FROM emp WHERE did IS NOT NULL) ORDER BY did
+
+# EXISTS, NOT EXISTS, and IN/NOT IN subqueries (uncorrelated)
+
+query T nosort
+SELECT d.dname FROM dept d WHERE d.did IN (SELECT e.did FROM emp e WHERE e.sal >= 80) ORDER BY d.did
+
+query T nosort
+SELECT d.dname FROM dept d WHERE d.did NOT IN (SELECT e.did FROM emp e WHERE e.did IS NOT NULL AND e.sal >= 80) ORDER BY d.did
+
+query T nosort
+SELECT d.dname FROM dept d WHERE d.did IN (SELECT e.did FROM emp e WHERE e.sal >= 100) ORDER BY d.did
+
+query T nosort
+SELECT d.dname FROM dept d WHERE d.did NOT IN (SELECT e.did FROM emp e WHERE e.did IS NOT NULL AND e.sal >= 100) ORDER BY d.did
+
+query T nosort
+SELECT d.dname FROM dept d WHERE d.did IN (SELECT e.did FROM emp e WHERE e.sal >= 120) ORDER BY d.did
+
+query T nosort
+SELECT d.dname FROM dept d WHERE d.did NOT IN (SELECT e.did FROM emp e WHERE e.did IS NOT NULL AND e.sal >= 120) ORDER BY d.did
+
+query T nosort
+SELECT d.dname FROM dept d WHERE d.did IN (SELECT e.did FROM emp e WHERE e.sal >= 150) ORDER BY d.did
+
+query T nosort
+SELECT d.dname FROM dept d WHERE d.did NOT IN (SELECT e.did FROM emp e WHERE e.did IS NOT NULL AND e.sal >= 150) ORDER BY d.did
+
+query T nosort
+SELECT d.dname FROM dept d WHERE d.did IN (SELECT e.did FROM emp e WHERE e.sal >= 200) ORDER BY d.did
+
+query T nosort
+SELECT d.dname FROM dept d WHERE d.did NOT IN (SELECT e.did FROM emp e WHERE e.did IS NOT NULL AND e.sal >= 200) ORDER BY d.did
+
+query T nosort
+SELECT e.ename FROM emp e WHERE e.eid IN (SELECT a.eid FROM assign a) ORDER BY e.eid
+
+query T nosort
+SELECT e.ename FROM emp e WHERE e.eid NOT IN (SELECT a.eid FROM assign a WHERE a.eid IS NOT NULL) ORDER BY e.eid
+
+query I nosort
+SELECT EXISTS (SELECT 1 FROM emp WHERE sal > 100)
+
+query I nosort
+SELECT EXISTS (SELECT 1 FROM emp WHERE sal > 999)
+
+query I nosort
+SELECT NOT EXISTS (SELECT 1 FROM emp WHERE sal > 999)
+
+query T nosort
+SELECT p.pname FROM proj p WHERE p.pid IN (SELECT a.pid FROM assign a JOIN emp e ON a.eid = e.eid WHERE e.sal >= 120) ORDER BY p.pid
+
+# Scalar subqueries in SELECT and WHERE and derived-table aggregates
+
+query TI nosort
+SELECT d.dname, COALESCE(sub.cnt, 0) FROM dept d LEFT JOIN (SELECT did, COUNT(*) AS cnt FROM emp GROUP BY did) AS sub ON d.did = sub.did ORDER BY d.did
+
+query TI nosort
+SELECT d.dname, sub.msal FROM dept d LEFT JOIN (SELECT did, MAX(sal) AS msal FROM emp GROUP BY did) AS sub ON d.did = sub.did ORDER BY d.did
+
+query TI nosort
+SELECT e.ename, sub.shrs FROM emp e LEFT JOIN (SELECT eid, SUM(hrs) AS shrs FROM assign GROUP BY eid) AS sub ON e.eid = sub.eid ORDER BY e.eid
+
+query TT nosort
+SELECT e.ename, d.dname FROM emp e LEFT JOIN dept d ON d.did = e.did ORDER BY e.eid
+
+query T nosort
+SELECT ename FROM emp WHERE sal > (SELECT AVG(sal) FROM emp) ORDER BY eid
+
+query T nosort
+SELECT ename FROM emp WHERE sal = (SELECT MAX(sal) FROM emp) ORDER BY eid
+
+query T nosort
+SELECT ename FROM emp WHERE sal = (SELECT MIN(sal) FROM emp) ORDER BY eid
+
+query T nosort
+SELECT e.ename FROM emp e JOIN (SELECT did, AVG(sal) AS asal FROM emp GROUP BY did) AS sub ON e.did = sub.did WHERE e.sal > sub.asal ORDER BY e.eid
+
+query I nosort
+SELECT (SELECT 42)
+
+query I nosort
+SELECT (SELECT MAX(sal) FROM emp) - (SELECT MIN(sal) FROM emp)
+
+query T nosort
+SELECT (SELECT ename FROM emp WHERE eid = 999)
+
+query T nosort
+SELECT ename FROM emp WHERE did = (SELECT did FROM dept WHERE dname = 'eng') ORDER BY eid
+
+# Additional join & subquery combinations
+
+query I nosort
+SELECT COUNT(*) FROM emp e JOIN dept d ON e.did = d.did WHERE e.sal >= 80
+
+query I nosort
+SELECT COUNT(*) FROM emp e LEFT JOIN dept d ON e.did = d.did WHERE e.sal >= 80
+
+query I nosort
+SELECT COUNT(*) FROM emp WHERE sal >= 80 AND eid IN (SELECT eid FROM assign)
+
+query I nosort
+SELECT COUNT(*) FROM emp WHERE sal >= 80 AND emp.eid IN (SELECT a.eid FROM assign a)
+
+query I nosort
+SELECT COUNT(*) FROM emp e JOIN dept d ON e.did = d.did WHERE e.sal >= 90
+
+query I nosort
+SELECT COUNT(*) FROM emp e LEFT JOIN dept d ON e.did = d.did WHERE e.sal >= 90
+
+query I nosort
+SELECT COUNT(*) FROM emp WHERE sal >= 90 AND eid IN (SELECT eid FROM assign)
+
+query I nosort
+SELECT COUNT(*) FROM emp WHERE sal >= 90 AND emp.eid IN (SELECT a.eid FROM assign a)
+
+query I nosort
+SELECT COUNT(*) FROM emp e JOIN dept d ON e.did = d.did WHERE e.sal >= 100
+
+query I nosort
+SELECT COUNT(*) FROM emp e LEFT JOIN dept d ON e.did = d.did WHERE e.sal >= 100
+
+query I nosort
+SELECT COUNT(*) FROM emp WHERE sal >= 100 AND eid IN (SELECT eid FROM assign)
+
+query I nosort
+SELECT COUNT(*) FROM emp WHERE sal >= 100 AND emp.eid IN (SELECT a.eid FROM assign a)
+
+query I nosort
+SELECT COUNT(*) FROM emp e JOIN dept d ON e.did = d.did WHERE e.sal >= 110
+
+query I nosort
+SELECT COUNT(*) FROM emp e LEFT JOIN dept d ON e.did = d.did WHERE e.sal >= 110
+
+query I nosort
+SELECT COUNT(*) FROM emp WHERE sal >= 110 AND eid IN (SELECT eid FROM assign)
+
+query I nosort
+SELECT COUNT(*) FROM emp WHERE sal >= 110 AND emp.eid IN (SELECT a.eid FROM assign a)
+
+query I nosort
+SELECT COUNT(*) FROM emp e JOIN dept d ON e.did = d.did WHERE e.sal >= 120
+
+query I nosort
+SELECT COUNT(*) FROM emp e LEFT JOIN dept d ON e.did = d.did WHERE e.sal >= 120
+
+query I nosort
+SELECT COUNT(*) FROM emp WHERE sal >= 120 AND eid IN (SELECT eid FROM assign)
+
+query I nosort
+SELECT COUNT(*) FROM emp WHERE sal >= 120 AND emp.eid IN (SELECT a.eid FROM assign a)
+
+query I nosort
+SELECT COUNT(*) FROM emp e JOIN dept d ON e.did = d.did WHERE e.sal >= 150
+
+query I nosort
+SELECT COUNT(*) FROM emp e LEFT JOIN dept d ON e.did = d.did WHERE e.sal >= 150
+
+query I nosort
+SELECT COUNT(*) FROM emp WHERE sal >= 150 AND eid IN (SELECT eid FROM assign)
+
+query I nosort
+SELECT COUNT(*) FROM emp WHERE sal >= 150 AND emp.eid IN (SELECT a.eid FROM assign a)
+
+query I nosort
+SELECT COUNT(*) FROM emp e JOIN dept d ON e.did = d.did WHERE d.did = 1
+
+query I nosort
+SELECT COUNT(*) FROM proj p LEFT JOIN dept d ON p.did = d.did WHERE d.did = 1
+
+query I nosort
+SELECT COUNT(*) FROM emp e JOIN dept d ON e.did = d.did WHERE d.did = 2
+
+query I nosort
+SELECT COUNT(*) FROM proj p LEFT JOIN dept d ON p.did = d.did WHERE d.did = 2
+
+query I nosort
+SELECT COUNT(*) FROM emp e JOIN dept d ON e.did = d.did WHERE d.did = 3
+
+query I nosort
+SELECT COUNT(*) FROM proj p LEFT JOIN dept d ON p.did = d.did WHERE d.did = 3
+
+query I nosort
+SELECT COUNT(*) FROM emp e JOIN dept d ON e.did = d.did WHERE d.did = 4
+
+query I nosort
+SELECT COUNT(*) FROM proj p LEFT JOIN dept d ON p.did = d.did WHERE d.did = 4
+
+query I nosort
+SELECT COUNT(*) FROM emp e JOIN dept d ON e.did = d.did WHERE d.did = 5
+
+query I nosort
+SELECT COUNT(*) FROM proj p LEFT JOIN dept d ON p.did = d.did WHERE d.did = 5
+
+# Join & subquery error cases
+
+statement error
+SELECT did FROM emp JOIN dept ON emp.did = dept.did
+
+statement error
+SELECT * FROM emp JOIN no_table ON emp.did = no_table.did
+
+statement error
+SELECT ename FROM emp WHERE (SELECT eid, ename FROM emp LIMIT 1) = 1
+
+statement error
+SELECT ename FROM emp WHERE did IN (SELECT did, dname FROM dept)
+
+query TT rowsort
+SELECT e.ename, p.pname FROM emp e JOIN assign a ON e.eid = a.eid JOIN proj p ON a.pid = p.pid WHERE a.hrs >= 10
+
+query T nosort
+SELECT p.pname FROM proj p WHERE p.pid IN (SELECT a.pid FROM assign a WHERE a.hrs >= 10) ORDER BY p.pid
+
+query TT rowsort
+SELECT e.ename, p.pname FROM emp e JOIN assign a ON e.eid = a.eid JOIN proj p ON a.pid = p.pid WHERE a.hrs >= 15
+
+query T nosort
+SELECT p.pname FROM proj p WHERE p.pid IN (SELECT a.pid FROM assign a WHERE a.hrs >= 15) ORDER BY p.pid
+
+query TT rowsort
+SELECT e.ename, p.pname FROM emp e JOIN assign a ON e.eid = a.eid JOIN proj p ON a.pid = p.pid WHERE a.hrs >= 20
+
+query T nosort
+SELECT p.pname FROM proj p WHERE p.pid IN (SELECT a.pid FROM assign a WHERE a.hrs >= 20) ORDER BY p.pid
+
+query TT rowsort
+SELECT e.ename, p.pname FROM emp e JOIN assign a ON e.eid = a.eid JOIN proj p ON a.pid = p.pid WHERE a.hrs >= 25
+
+query T nosort
+SELECT p.pname FROM proj p WHERE p.pid IN (SELECT a.pid FROM assign a WHERE a.hrs >= 25) ORDER BY p.pid
+
+query TT rowsort
+SELECT e.ename, p.pname FROM emp e JOIN assign a ON e.eid = a.eid JOIN proj p ON a.pid = p.pid WHERE a.hrs >= 30
+
+query T nosort
+SELECT p.pname FROM proj p WHERE p.pid IN (SELECT a.pid FROM assign a WHERE a.hrs >= 30) ORDER BY p.pid
+
+query TT rowsort
+SELECT e.ename, p.pname FROM emp e JOIN assign a ON e.eid = a.eid JOIN proj p ON a.pid = p.pid WHERE a.hrs >= 35
+
+query T nosort
+SELECT p.pname FROM proj p WHERE p.pid IN (SELECT a.pid FROM assign a WHERE a.hrs >= 35) ORDER BY p.pid
+
+query TT rowsort
+SELECT e.ename, p.pname FROM emp e JOIN assign a ON e.eid = a.eid JOIN proj p ON a.pid = p.pid WHERE a.hrs >= 40
+
+query T nosort
+SELECT p.pname FROM proj p WHERE p.pid IN (SELECT a.pid FROM assign a WHERE a.hrs >= 40) ORDER BY p.pid
+
+query TT rowsort
+SELECT e.ename, p.pname FROM emp e JOIN assign a ON e.eid = a.eid JOIN proj p ON a.pid = p.pid WHERE a.hrs >= 50
+
+query T nosort
+SELECT p.pname FROM proj p WHERE p.pid IN (SELECT a.pid FROM assign a WHERE a.hrs >= 50) ORDER BY p.pid
+
+query TT rowsort
+SELECT a.ename, b.ename FROM emp a JOIN emp b ON a.sal - b.sal > 0
+
+query I nosort
+SELECT COUNT(*) FROM emp a JOIN emp b ON a.did = b.did AND a.sal - b.sal >= 0
+
+query TT rowsort
+SELECT a.ename, b.ename FROM emp a JOIN emp b ON a.sal - b.sal > 10
+
+query I nosort
+SELECT COUNT(*) FROM emp a JOIN emp b ON a.did = b.did AND a.sal - b.sal >= 10
+
+query TT rowsort
+SELECT a.ename, b.ename FROM emp a JOIN emp b ON a.sal - b.sal > 20
+
+query I nosort
+SELECT COUNT(*) FROM emp a JOIN emp b ON a.did = b.did AND a.sal - b.sal >= 20
+
+query TT rowsort
+SELECT a.ename, b.ename FROM emp a JOIN emp b ON a.sal - b.sal > 30
+
+query I nosort
+SELECT COUNT(*) FROM emp a JOIN emp b ON a.did = b.did AND a.sal - b.sal >= 30
+
+query TT rowsort
+SELECT a.ename, b.ename FROM emp a JOIN emp b ON a.sal - b.sal > 40
+
+query I nosort
+SELECT COUNT(*) FROM emp a JOIN emp b ON a.did = b.did AND a.sal - b.sal >= 40
+
+query TT rowsort
+SELECT a.ename, b.ename FROM emp a JOIN emp b ON a.sal - b.sal > 50
+
+query I nosort
+SELECT COUNT(*) FROM emp a JOIN emp b ON a.did = b.did AND a.sal - b.sal >= 50
+
+query T nosort
+SELECT d.dname FROM dept d WHERE d.did IN (SELECT p.did FROM proj p WHERE p.budget >= 100) ORDER BY d.did
+
+query T nosort
+SELECT pname FROM proj WHERE budget >= 100 AND pid IN (SELECT pid FROM assign) ORDER BY pid
+
+query T nosort
+SELECT pname FROM proj WHERE budget >= 100 AND pid NOT IN (SELECT pid FROM assign) ORDER BY pid
+
+query T nosort
+SELECT d.dname FROM dept d WHERE d.did IN (SELECT p.did FROM proj p WHERE p.budget >= 200) ORDER BY d.did
+
+query T nosort
+SELECT pname FROM proj WHERE budget >= 200 AND pid IN (SELECT pid FROM assign) ORDER BY pid
+
+query T nosort
+SELECT pname FROM proj WHERE budget >= 200 AND pid NOT IN (SELECT pid FROM assign) ORDER BY pid
+
+query T nosort
+SELECT d.dname FROM dept d WHERE d.did IN (SELECT p.did FROM proj p WHERE p.budget >= 300) ORDER BY d.did
+
+query T nosort
+SELECT pname FROM proj WHERE budget >= 300 AND pid IN (SELECT pid FROM assign) ORDER BY pid
+
+query T nosort
+SELECT pname FROM proj WHERE budget >= 300 AND pid NOT IN (SELECT pid FROM assign) ORDER BY pid
+
+query T nosort
+SELECT d.dname FROM dept d WHERE d.did IN (SELECT p.did FROM proj p WHERE p.budget >= 400) ORDER BY d.did
+
+query T nosort
+SELECT pname FROM proj WHERE budget >= 400 AND pid IN (SELECT pid FROM assign) ORDER BY pid
+
+query T nosort
+SELECT pname FROM proj WHERE budget >= 400 AND pid NOT IN (SELECT pid FROM assign) ORDER BY pid
+
+query T nosort
+SELECT d.dname FROM dept d WHERE d.did IN (SELECT p.did FROM proj p WHERE p.budget >= 500) ORDER BY d.did
+
+query T nosort
+SELECT pname FROM proj WHERE budget >= 500 AND pid IN (SELECT pid FROM assign) ORDER BY pid
+
+query T nosort
+SELECT pname FROM proj WHERE budget >= 500 AND pid NOT IN (SELECT pid FROM assign) ORDER BY pid
+
+query T nosort
+SELECT e.ename FROM emp e JOIN dept d ON e.did = d.did WHERE d.loc = 'sf' ORDER BY e.eid
+
+query T nosort
+SELECT d.dname FROM dept d WHERE d.loc = 'sf' AND d.did IN (SELECT e.did FROM emp e) ORDER BY d.did
+
+query I nosort
+SELECT COUNT(*) FROM proj p JOIN dept d ON p.did = d.did WHERE d.loc = 'sf'
+
+query T nosort
+SELECT e.ename FROM emp e JOIN dept d ON e.did = d.did WHERE d.loc = 'nyc' ORDER BY e.eid
+
+query T nosort
+SELECT d.dname FROM dept d WHERE d.loc = 'nyc' AND d.did IN (SELECT e.did FROM emp e) ORDER BY d.did
+
+query I nosort
+SELECT COUNT(*) FROM proj p JOIN dept d ON p.did = d.did WHERE d.loc = 'nyc'
+
+query T nosort
+SELECT e.ename FROM emp e JOIN dept d ON e.did = d.did WHERE d.loc = 'sea' ORDER BY e.eid
+
+query T nosort
+SELECT d.dname FROM dept d WHERE d.loc = 'sea' AND d.did IN (SELECT e.did FROM emp e) ORDER BY d.did
+
+query I nosort
+SELECT COUNT(*) FROM proj p JOIN dept d ON p.did = d.did WHERE d.loc = 'sea'
+
+query T nosort
+SELECT e.ename FROM emp e JOIN dept d ON e.did = d.did WHERE d.loc = 'la' ORDER BY e.eid
+
+query T nosort
+SELECT d.dname FROM dept d WHERE d.loc = 'la' AND d.did IN (SELECT e.did FROM emp e) ORDER BY d.did
+
+query I nosort
+SELECT COUNT(*) FROM proj p JOIN dept d ON p.did = d.did WHERE d.loc = 'la'
+
+query T nosort
+SELECT e.ename FROM emp e JOIN dept d ON e.did = d.did WHERE d.loc = 'boston' ORDER BY e.eid
+
+query T nosort
+SELECT d.dname FROM dept d WHERE d.loc = 'boston' AND d.did IN (SELECT e.did FROM emp e) ORDER BY d.did
+
+query I nosort
+SELECT COUNT(*) FROM proj p JOIN dept d ON p.did = d.did WHERE d.loc = 'boston'
+
+query I nosort
+SELECT COUNT(*) FROM emp WHERE mgr IN (SELECT eid FROM emp WHERE mgr IS NULL)
+
+query I nosort
+SELECT COUNT(*) FROM emp WHERE mgr NOT IN (SELECT eid FROM emp WHERE mgr IS NULL)
+
+query I nosort
+SELECT COUNT(*) FROM (SELECT * FROM emp WHERE did = 1) t1 JOIN (SELECT * FROM proj WHERE did = 1) t2 ON t1.did = t2.did
+
+query T nosort
+SELECT ename FROM emp WHERE sal > (SELECT MIN(sal) FROM emp WHERE did = 1) ORDER BY eid
+
+query T nosort
+SELECT ename FROM emp WHERE sal < (SELECT MAX(sal) FROM emp WHERE did = 1) ORDER BY eid
+
+query T nosort
+SELECT pname FROM proj WHERE budget = (SELECT MAX(budget) FROM proj) ORDER BY pid
+
+query T nosort
+SELECT dname FROM dept WHERE did = (SELECT did FROM proj WHERE pname = 'alpha')
+
+query I nosort
+SELECT COUNT(*) FROM dept d JOIN (SELECT did, COUNT(*) AS cnt FROM emp GROUP BY did) AS sub ON d.did = sub.did WHERE sub.cnt > 0
+
+query I nosort
+SELECT COUNT(*) FROM dept d LEFT JOIN (SELECT did, COUNT(*) AS cnt FROM emp GROUP BY did) AS sub ON d.did = sub.did WHERE COALESCE(sub.cnt, 0) = 0
+
+query I nosort
+SELECT COUNT(*) FROM dept d JOIN (SELECT did, COUNT(*) AS cnt FROM emp GROUP BY did) AS sub ON d.did = sub.did WHERE sub.cnt >= 2
+
+query T nosort
+SELECT d.dname FROM dept d LEFT JOIN (SELECT did, COUNT(*) AS ecnt FROM emp GROUP BY did) AS e ON d.did = e.did LEFT JOIN (SELECT did, COUNT(*) AS pcnt FROM proj GROUP BY did) AS p ON d.did = p.did WHERE COALESCE(e.ecnt, 0) = COALESCE(p.pcnt, 0) ORDER BY d.did
+
+query T nosort
+SELECT e.ename FROM emp e WHERE e.eid IN (SELECT e2.mgr FROM emp e2) ORDER BY e.eid
+
+query T nosort
+SELECT e.ename FROM emp e WHERE e.eid NOT IN (SELECT e2.mgr FROM emp e2 WHERE e2.mgr IS NOT NULL) ORDER BY e.eid
+
+query I nosort
+SELECT COUNT(*) FROM assign a WHERE a.eid IN (SELECT eid FROM emp WHERE did = 1) AND a.pid IN (SELECT pid FROM proj WHERE did = 1)
+
+query I nosort
+SELECT COUNT(*) FROM assign a WHERE a.eid IN (SELECT eid FROM emp WHERE did = 2) OR a.pid IN (SELECT pid FROM proj WHERE did = 4)
+
+query TTI rowsort
+SELECT e.ename, p.pname, a.hrs FROM emp e JOIN assign a ON e.eid = a.eid JOIN proj p ON a.pid = p.pid WHERE a.hrs BETWEEN 10 AND 20
+
+query I nosort
+SELECT COUNT(*) FROM assign a JOIN emp e ON a.eid = e.eid WHERE a.hrs BETWEEN 10 AND 20
+
+query TTI rowsort
+SELECT e.ename, p.pname, a.hrs FROM emp e JOIN assign a ON e.eid = a.eid JOIN proj p ON a.pid = p.pid WHERE a.hrs BETWEEN 15 AND 30
+
+query I nosort
+SELECT COUNT(*) FROM assign a JOIN emp e ON a.eid = e.eid WHERE a.hrs BETWEEN 15 AND 30
+
+query TTI rowsort
+SELECT e.ename, p.pname, a.hrs FROM emp e JOIN assign a ON e.eid = a.eid JOIN proj p ON a.pid = p.pid WHERE a.hrs BETWEEN 20 AND 40
+
+query I nosort
+SELECT COUNT(*) FROM assign a JOIN emp e ON a.eid = e.eid WHERE a.hrs BETWEEN 20 AND 40
+
+query TTI rowsort
+SELECT e.ename, p.pname, a.hrs FROM emp e JOIN assign a ON e.eid = a.eid JOIN proj p ON a.pid = p.pid WHERE a.hrs BETWEEN 25 AND 50
+
+query I nosort
+SELECT COUNT(*) FROM assign a JOIN emp e ON a.eid = e.eid WHERE a.hrs BETWEEN 25 AND 50
+
+query TTI rowsort
+SELECT e.ename, p.pname, a.hrs FROM emp e JOIN assign a ON e.eid = a.eid JOIN proj p ON a.pid = p.pid WHERE a.hrs BETWEEN 0 AND 100
+
+query I nosort
+SELECT COUNT(*) FROM assign a JOIN emp e ON a.eid = e.eid WHERE a.hrs BETWEEN 0 AND 100
+
+query T nosort
+SELECT e.ename FROM emp e JOIN dept d ON e.did = d.did WHERE e.eid % 4 = 1 AND d.did >= 2 ORDER BY e.eid
+
+query I nosort
+SELECT COUNT(*) FROM emp e LEFT JOIN assign a ON e.eid = a.eid WHERE e.sal >= 75
+
+query I nosort
+SELECT COUNT(*) FROM (SELECT eid, sal FROM emp WHERE sal >= 75) s LEFT JOIN assign a ON s.eid = a.eid
+
+query T nosort
+SELECT e.ename FROM emp e JOIN dept d ON e.did = d.did WHERE e.eid % 4 = 2 AND d.did >= 3 ORDER BY e.eid
+
+query I nosort
+SELECT COUNT(*) FROM emp e LEFT JOIN assign a ON e.eid = a.eid WHERE e.sal >= 80
+
+query I nosort
+SELECT COUNT(*) FROM (SELECT eid, sal FROM emp WHERE sal >= 80) s LEFT JOIN assign a ON s.eid = a.eid
+
+query T nosort
+SELECT e.ename FROM emp e JOIN dept d ON e.did = d.did WHERE e.eid % 4 = 3 AND d.did >= 4 ORDER BY e.eid
+
+query I nosort
+SELECT COUNT(*) FROM emp e LEFT JOIN assign a ON e.eid = a.eid WHERE e.sal >= 85
+
+query I nosort
+SELECT COUNT(*) FROM (SELECT eid, sal FROM emp WHERE sal >= 85) s LEFT JOIN assign a ON s.eid = a.eid
+
+query T nosort
+SELECT e.ename FROM emp e JOIN dept d ON e.did = d.did WHERE e.eid % 4 = 0 AND d.did >= 1 ORDER BY e.eid
+
+query I nosort
+SELECT COUNT(*) FROM emp e LEFT JOIN assign a ON e.eid = a.eid WHERE e.sal >= 90
+
+query I nosort
+SELECT COUNT(*) FROM (SELECT eid, sal FROM emp WHERE sal >= 90) s LEFT JOIN assign a ON s.eid = a.eid
+
+query T nosort
+SELECT e.ename FROM emp e JOIN dept d ON e.did = d.did WHERE e.eid % 4 = 1 AND d.did >= 2 ORDER BY e.eid
+
+query I nosort
+SELECT COUNT(*) FROM emp e LEFT JOIN assign a ON e.eid = a.eid WHERE e.sal >= 95
+
+query I nosort
+SELECT COUNT(*) FROM (SELECT eid, sal FROM emp WHERE sal >= 95) s LEFT JOIN assign a ON s.eid = a.eid
+
+query T nosort
+SELECT e.ename FROM emp e JOIN dept d ON e.did = d.did WHERE e.eid % 4 = 2 AND d.did >= 3 ORDER BY e.eid
+
+query I nosort
+SELECT COUNT(*) FROM emp e LEFT JOIN assign a ON e.eid = a.eid WHERE e.sal >= 100
+
+query I nosort
+SELECT COUNT(*) FROM (SELECT eid, sal FROM emp WHERE sal >= 100) s LEFT JOIN assign a ON s.eid = a.eid
+
+query T nosort
+SELECT e.ename FROM emp e JOIN dept d ON e.did = d.did WHERE e.eid % 4 = 3 AND d.did >= 4 ORDER BY e.eid
+
+query I nosort
+SELECT COUNT(*) FROM emp e LEFT JOIN assign a ON e.eid = a.eid WHERE e.sal >= 105
+
+query I nosort
+SELECT COUNT(*) FROM (SELECT eid, sal FROM emp WHERE sal >= 105) s LEFT JOIN assign a ON s.eid = a.eid
+
+query T nosort
+SELECT e.ename FROM emp e JOIN dept d ON e.did = d.did WHERE e.eid % 4 = 0 AND d.did >= 1 ORDER BY e.eid
+
+query I nosort
+SELECT COUNT(*) FROM emp e LEFT JOIN assign a ON e.eid = a.eid WHERE e.sal >= 110
+
+query I nosort
+SELECT COUNT(*) FROM (SELECT eid, sal FROM emp WHERE sal >= 110) s LEFT JOIN assign a ON s.eid = a.eid
+
+query T nosort
+SELECT e.ename FROM emp e JOIN dept d ON e.did = d.did WHERE e.eid % 4 = 1 AND d.did >= 2 ORDER BY e.eid
+
+query I nosort
+SELECT COUNT(*) FROM emp e LEFT JOIN assign a ON e.eid = a.eid WHERE e.sal >= 115
+
+query I nosort
+SELECT COUNT(*) FROM (SELECT eid, sal FROM emp WHERE sal >= 115) s LEFT JOIN assign a ON s.eid = a.eid
+
+query T nosort
+SELECT e.ename FROM emp e JOIN dept d ON e.did = d.did WHERE e.eid % 4 = 2 AND d.did >= 3 ORDER BY e.eid
+
+query I nosort
+SELECT COUNT(*) FROM emp e LEFT JOIN assign a ON e.eid = a.eid WHERE e.sal >= 120
+
+query I nosort
+SELECT COUNT(*) FROM (SELECT eid, sal FROM emp WHERE sal >= 120) s LEFT JOIN assign a ON s.eid = a.eid
+
+query T nosort
+SELECT e.ename FROM emp e JOIN dept d ON e.did = d.did WHERE e.eid % 4 = 3 AND d.did >= 4 ORDER BY e.eid
+
+query I nosort
+SELECT COUNT(*) FROM emp e LEFT JOIN assign a ON e.eid = a.eid WHERE e.sal >= 125
+
+query I nosort
+SELECT COUNT(*) FROM (SELECT eid, sal FROM emp WHERE sal >= 125) s LEFT JOIN assign a ON s.eid = a.eid
+
+query T nosort
+SELECT e.ename FROM emp e JOIN dept d ON e.did = d.did WHERE e.eid % 4 = 0 AND d.did >= 1 ORDER BY e.eid
+
+query I nosort
+SELECT COUNT(*) FROM emp e LEFT JOIN assign a ON e.eid = a.eid WHERE e.sal >= 130
+
+query I nosort
+SELECT COUNT(*) FROM (SELECT eid, sal FROM emp WHERE sal >= 130) s LEFT JOIN assign a ON s.eid = a.eid
+
+query T nosort
+SELECT e.ename FROM emp e JOIN dept d ON e.did = d.did WHERE e.eid % 4 = 1 AND d.did >= 2 ORDER BY e.eid
+
+query I nosort
+SELECT COUNT(*) FROM emp e LEFT JOIN assign a ON e.eid = a.eid WHERE e.sal >= 135
+
+query I nosort
+SELECT COUNT(*) FROM (SELECT eid, sal FROM emp WHERE sal >= 135) s LEFT JOIN assign a ON s.eid = a.eid
+
+query T nosort
+SELECT e.ename FROM emp e JOIN dept d ON e.did = d.did WHERE e.eid % 4 = 2 AND d.did >= 3 ORDER BY e.eid
+
+query I nosort
+SELECT COUNT(*) FROM emp e LEFT JOIN assign a ON e.eid = a.eid WHERE e.sal >= 140
+
+query I nosort
+SELECT COUNT(*) FROM (SELECT eid, sal FROM emp WHERE sal >= 140) s LEFT JOIN assign a ON s.eid = a.eid
+
+query T nosort
+SELECT e.ename FROM emp e JOIN dept d ON e.did = d.did WHERE e.eid % 4 = 3 AND d.did >= 4 ORDER BY e.eid
+
+query I nosort
+SELECT COUNT(*) FROM emp e LEFT JOIN assign a ON e.eid = a.eid WHERE e.sal >= 145
+
+query I nosort
+SELECT COUNT(*) FROM (SELECT eid, sal FROM emp WHERE sal >= 145) s LEFT JOIN assign a ON s.eid = a.eid
