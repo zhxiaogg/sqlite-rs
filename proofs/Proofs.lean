@@ -29,4 +29,9 @@ import Proofs.BTree.TreeComplete
 import Proofs.BTree.TreeCycle
 import Proofs.BTree.CursorLookup
 import Proofs.BTree.CursorScan
+import Proofs.BTree.InsertLeaf
+import Proofs.BTree.InsertTreeHelpers
+import Proofs.BTree.InsertTable
+import Proofs.BTree.InsertIndex
+import Proofs.BTree.InsertRefines
 import Proofs.Record

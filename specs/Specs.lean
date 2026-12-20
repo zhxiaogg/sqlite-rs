@@ -19,4 +19,5 @@ import Specs.BTree.Key
 import Specs.BTree.Map
 import Specs.BTree.Tree
 import Specs.BTree.Cursor
+import Specs.BTree.Insert
 import Specs.Record

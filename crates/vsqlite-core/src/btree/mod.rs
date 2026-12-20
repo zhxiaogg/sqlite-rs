@@ -5,6 +5,7 @@ pub mod arena;
 pub mod cell;
 pub mod cursor;
 pub mod freelist;
+pub mod insert;
 pub mod key;
 pub mod overflow;
 pub mod page;
@@ -29,6 +30,10 @@ pub use freelist::{
     FreelistPageReader, FreelistPageStore, FreelistState, FreelistTrunk, ValidatedFreelist,
     FREELIST_ENTRY_SIZE, FREELIST_TRUNK_HEADER_SIZE,
 };
+pub use insert::{
+    insert_index, insert_index_binary, insert_index_tx, insert_index_tx_binary, insert_table,
+    insert_table_tx, InsertOutcome,
+};
 pub use key::{
     compare_bytes_lex, compare_int_real, compare_non_nan_reals, compare_record,
     compare_record_binary, compare_record_bytes, compare_record_bytes_binary, compare_rowid,
@@ -45,6 +50,6 @@ pub use page::{
     SlottedPage, MAX_FRAGMENTED_FREE_BYTES, MIN_FREEBLOCK_SIZE,
 };
 pub use tree::{
-    materialize_cell_payload, validate_tree, validate_tree_binary, BTreePageStore, TreeKind,
-    ValidatedTree,
+    materialize_cell_payload, validate_tree, validate_tree_binary, BTreePageStore,
+    BTreePageStoreMut, TreeKind, ValidatedTree,
 };
