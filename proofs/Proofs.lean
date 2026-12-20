@@ -34,6 +34,13 @@ import Proofs.BTree.InsertTreeHelpers
 import Proofs.BTree.InsertTable
 import Proofs.BTree.InsertIndex
 import Proofs.BTree.InsertRefines
+import Proofs.BTree.DeleteLeaf
+import Proofs.BTree.DeleteRebalanceTable
+import Proofs.BTree.DeleteRebalanceIndex
+import Proofs.BTree.DeleteTable
+import Proofs.BTree.DeleteIndexHelpers
+import Proofs.BTree.DeleteIndex
+import Proofs.BTree.DeleteRefines
 import Proofs.Record
 import Proofs.Sql.TxState
 import Proofs.Sql.Value
