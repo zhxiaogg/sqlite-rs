@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/vsqlite-core",
+    "crates/vsqlite-sql",
     "crates/vsqlite-vfs",
     "crates/vsqlite-cli",
     "crates/vsqlite-bench",
