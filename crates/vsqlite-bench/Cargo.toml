@@ -1,0 +1,24 @@
+[package]
+name = "vsqlite-bench"
+version = "0.1.0"
+description = "Criterion microbenchmark suite for vsqlite codecs, pager, and WAL"
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+bench = false
+
+[dev-dependencies]
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+vsqlite-core = { path = "../vsqlite-core" }
+vsqlite-vfs = { path = "../vsqlite-vfs" }
+
+[[bench]]
+name = "codec_benches"
+harness = false
+
+[[bench]]
+name = "pager_wal_benches"
+harness = false

@@ -1,0 +1,73 @@
+# Benchmarks & Performance Guardrails
+
+`crates/vsqlite-bench` hosts the Criterion microbenchmark suite for `vsqlite-core` and `vsqlite-vfs`. Keeping benchmarks in a dedicated workspace crate ensures `vsqlite-core` remains `#![no_std]` and dependency-free.
+
+## Running the Benchmarks
+
+```bash
+# Quick baseline check (used in local dev / PR receipts)
+cargo bench -p vsqlite-bench -- --quick
+
+# Full statistical run
+cargo bench -p vsqlite-bench
+
+# Individual suites
+cargo bench -p vsqlite-bench --bench codec_benches
+cargo bench -p vsqlite-bench --bench pager_wal_benches
+```
+
+`cargo test --workspace` compiles cleanly without executing Criterion benchmarks.
+
+## Performance Targets vs. C `sqlite3`
+
+All verified safe-Rust hot paths (`#![forbid(unsafe_code)]`, panic-free decoding, Aeneas-compatible loops) are tracked against upstream C `sqlite3`:
+
+| Phase | Workload | Guardrail (vs. C `sqlite3`) | Stretch Goal |
+| :--- | :--- | :--- | :--- |
+| **Phase 0 — Codecs** | Varint encode/decode, 100-byte DB header codec, WAL 4 KiB cumulative checksum | **≤ 1.5×** | **≤ 1.2×** |
+| **Phase 1 — Pager & WAL** | Warm page cache hit, WAL commit (1 / 16 pages), WAL crash recovery scan (64 frames) | **≤ 1.5×** | **≤ 1.2×** |
+| **Phase 2 — B-Tree** | Point lookups, sequential range scans, bulk inserts (WAL mode) | **≤ 1.5×** | **≤ 1.2×** |
+
+## Baseline Results (Phase 0.4 + Phase 1)
+
+Captured with `cargo bench -p vsqlite-bench -- --quick`:
+
+- **Commit base:** `4d8b296` (`main`)
+- **Hardware / OS:** Apple M4 Pro, Darwin 25.6.0 (`arm64`)
+- **Rust toolchain:** `rustc 1.100.1 (20ddd0171 2026-11-25)`
+- **Host C SQLite:** `3.51.0` (reference version for future head-to-head harnesses)
+- **Criterion config:** `0.5` (`default-features = false`, `cargo_bench_support`)
+
+### Codecs (`codec_benches`)
+
+| Benchmark | Median Time (ns/op) | Throughput | Notes |
+| :--- | ---: | ---: | :--- |
+| `varint_encode/1_byte` | `0.819 ns` (`818.68 ps`) | — | `0x7f` |
+| `varint_encode/2_byte` | `1.005 ns` | — | `0x3fff` |
+| `varint_encode/4_byte` | `1.497 ns` | — | `0x0fff_ffff` |
+| `varint_encode/9_byte` | `2.722 ns` | — | `u64::MAX` |
+| `varint_decode/1_byte` | `0.770 ns` (`770.23 ps`) | — | `0x7f` |
+| `varint_decode/2_byte` | `1.249 ns` | — | `0x3fff` |
+| `varint_decode/4_byte` | `1.739 ns` | — | `0x0fff_ffff` |
+| `varint_decode/9_byte` | `2.989 ns` | — | `u64::MAX` |
+| `header_decode` | `6.366 ns` | — | 100-byte SQLite3 DB header + validation |
+| `header_encode` | `4.914 ns` | — | 100-byte SQLite3 DB header + validation |
+| `wal_checksum_4kib/le` | `1,152.2 ns` (`1.1522 µs`) | `3,390 MiB/s` (`3.3108 GiB/s`) | 4 KiB page, little-endian magic |
+| `wal_checksum_4kib/be` | `1,154.3 ns` (`1.1543 µs`) | `3,384 MiB/s` (`3.3049 GiB/s`) | 4 KiB page, big-endian magic |
+
+### Phase 1 Storage (`pager_wal_benches`)
+
+| Benchmark | Median Time (ns/op) | Throughput | Notes |
+| :--- | ---: | ---: | :--- |
+| `pager_cache_hit_4kib/warm_read` | `2.683 ns` | `1,455,718 MiB/s` (`1421.6 GiB/s`)* | Arena cache hit (`read_page` + `page_bytes[0]` + `unpin`) |
+| `wal_commit_1_page_sim/commit` | `1,460.7 ns` (`1.4607 µs`) | `2,674 MiB/s` (`2.6116 GiB/s`) | In-memory `SimDisk` write + cumulative checksum + `sync()` |
+| `wal_commit_16_pages_sim/commit` | `25,528 ns` (`25.528 µs`) | `2,448 MiB/s` (`2.3909 GiB/s`) | 16 × 4 KiB pages on `SimDisk`, chained checksum + `sync()` |
+| `wal_recover_64_frames/scan` | `75,790 ns` (`75.790 µs`) | `3,318 MiB/s` (`3.2405 GiB/s`) | `recover_wal` over 64 committed 4 KiB frames (`263,712` bytes) |
+
+*\*Logical zero-copy read rate for a 4 KiB page reference from the warm arena cache (no page copy performed).*
+
+## Guardrail Notes
+
+- `wal_checksum_4kib` achieves nearly identical throughput in both LE and BE modes (`~3.3 GiB/s`), confirming LLVM compiles the straight-line `u32::from_{le,be}_bytes` loop cleanly with minimal bounds-check overhead.
+- `wal_recover_64_frames` runs at `3.24 GiB/s` (`97.9%` of raw `wal_checksum_4kib` speed), indicating frame-header decoding, salt checks, and `WalIndex` insertion add minimal overhead relative to the checksum pass.
+- `wal_commit_*_sim` measures pure CPU + in-memory `SimDisk` buffering cost (excluding OS `fsync` latency). Future Phase 1.5/Phase 2 harnesses will add `PosixFile` and C `sqlite3` side-by-side comparisons.
