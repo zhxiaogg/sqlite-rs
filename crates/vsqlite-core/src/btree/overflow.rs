@@ -109,6 +109,27 @@ impl<'a> PageSliceStore<'a> {
             page_count,
         })
     }
+    /// Returns the total page size in bytes.
+    pub fn page_size(&self) -> usize {
+        self.page_size
+    }
+
+    /// Returns the number of reserved bytes at the end of every page.
+    pub fn reserved_bytes(&self) -> u8 {
+        (self.page_size.saturating_sub(self.usable_size)) as u8
+    }
+
+    /// Returns the full `page_size()`-byte slice for 1-based `page_no`,
+    /// or `None` if `page_no` is out of range.
+    pub fn read_full_page(&self, page_no: u32) -> Option<&[u8]> {
+        if page_no == 0 || page_no > self.page_count {
+            return None;
+        }
+        let idx = (page_no - 1) as usize;
+        let start = idx.checked_mul(self.page_size)?;
+        let end = start.checked_add(self.page_size)?;
+        self.image.get(start..end)
+    }
 }
 
 impl OverflowPageReader for PageSliceStore<'_> {

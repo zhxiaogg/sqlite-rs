@@ -291,6 +291,21 @@ impl<'a, F: DiskFile> PagerPageStore<'a, F> {
         self.pager
     }
 
+    /// Reads the full `page_size` bytes of `page` through the WAL-first pager
+    /// and immediately unpins the slot.
+    pub fn read_full_page(&mut self, page: PageId) -> Result<Vec<u8>, Error> {
+        if !is_in_range(page, self.page_count) {
+            return Err(Error::Corrupt);
+        }
+        let slot = self.pager.read_page(page).map_err(|_| Error::Corrupt)?;
+        let res = match self.pager.page_bytes(slot) {
+            Ok(bytes) if bytes.len() == self.pager.page_size() => Ok(bytes.to_vec()),
+            _ => Err(Error::Corrupt),
+        };
+        let _ = self.pager.unpin(slot);
+        res
+    }
+
     /// Reads the usable prefix of `page` through the pager and immediately unpins the slot.
     pub fn read_usable(&mut self, page: PageId) -> Result<Vec<u8>, Error> {
         if !is_in_range(page, self.page_count) {

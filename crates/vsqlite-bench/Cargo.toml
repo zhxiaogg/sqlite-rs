@@ -22,3 +22,7 @@ harness = false
 [[bench]]
 name = "pager_wal_benches"
 harness = false
+
+[[bench]]
+name = "btree_benches"
+harness = false
