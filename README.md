@@ -28,9 +28,9 @@ lake build
 ./ci/audit.sh
 ```
 
-## Try the `vsqlite` CLI (v0.2)
+## Try the `vsqlite` CLI (v0.3)
 
-Build the playable CLI binary calling our verified `vsqlite-core` codecs, WAL recovery/checkpoint, and `Pager<PosixFile>`:
+Build the playable CLI binary calling our verified `vsqlite-core` codecs, B-Tree cursors, WAL recovery/checkpoint, `Pager<PosixFile>`, and `vsqlite-sql` catalog loader:
 
 ```bash
 cargo build --release -p vsqlite-cli
@@ -50,6 +50,15 @@ Then run it directly on any SQLite3 `.db` file (and optional sibling `.db-wal`):
 
 # Dump a 1-based page via Pager::open_and_recover (WAL-first when .db-wal exists)
 ./target/release/vsqlite page path/to/sample.db 1 --bytes 128
+
+# List all tables, indexes, and views from sqlite_schema (WAL-first)
+./target/release/vsqlite tables path/to/sample.db
+
+# Scan rows from a table via verified scan_table + decode_record (WAL-first)
+./target/release/vsqlite scan path/to/sample.db items --limit 10
+
+# Point-lookup a single row by rowid via verified lookup_table (WAL-first)
+./target/release/vsqlite get path/to/sample.db items 4
 
 # Encode / decode canonical SQLite3 varints
 ./target/release/vsqlite varint encode 300
