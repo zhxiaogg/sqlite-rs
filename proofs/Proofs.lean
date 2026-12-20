@@ -23,4 +23,10 @@ import Proofs.BTree.Ownership
 import Proofs.BTree.FreeListValidate
 import Proofs.BTree.FreeListCodec
 import Proofs.BTree.FreeListAlloc
+import Proofs.BTree.Key
+import Proofs.BTree.TreeSound
+import Proofs.BTree.TreeComplete
+import Proofs.BTree.TreeCycle
+import Proofs.BTree.CursorLookup
+import Proofs.BTree.CursorScan
 import Proofs.Record

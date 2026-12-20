@@ -14,6 +14,7 @@ cargo bench -p vsqlite-bench
 # Individual suites
 cargo bench -p vsqlite-bench --bench codec_benches
 cargo bench -p vsqlite-bench --bench pager_wal_benches
+cargo bench -p vsqlite-bench --bench btree_benches
 ```
 
 `cargo test --workspace` compiles cleanly without executing Criterion benchmarks.
@@ -67,6 +68,18 @@ Captured with `cargo bench -p vsqlite-bench -- --quick`:
 | `wal_recover_64_frames/scan` | `75,790 ns` (`75.790 µs`) | `3,318 MiB/s` (`3.2405 GiB/s`) | `recover_wal` over 64 committed 4 KiB frames (`263,712` bytes) |
 
 *\*Logical zero-copy read rate for a 4 KiB page reference from the warm arena cache (no page copy performed).*
+
+### Phase 2 B-Tree Read Operations (`btree_benches`)
+
+Captured on the Phase 2.4 B-tree cursor branch with `cargo bench -p vsqlite-bench --bench btree_benches -- --quick` over a deterministic 4 KiB page-size fixture (1,000 rows, multi-level height-1 Table B+Tree and height-1 Index B-Tree validated with `validate_tree_binary`):
+
+| Benchmark | Median Time (ns/op) | Throughput | Notes |
+| :--- | ---: | ---: | :--- |
+| `btree_table_point_lookup/slice_store` | `2,246.1 ns` (`2.2461 µs`) | — | `lookup_table` on 1,000-row Table B+Tree (`rowid = 543`, 13 leaves + root) |
+| `btree_table_point_lookup/pager_warm` | `2,303.1 ns` (`2.3031 µs`) | — | `lookup_table` via warm `PagerPageStore` over `SimDisk` (+2.5% vs. `slice_store`) |
+| `btree_index_point_lookup/slice_store` | `2,910.1 ns` (`2.9101 µs`) | — | `lookup_index_binary` on 1,000-entry Index B-Tree (text + rowid key, 11 leaves + root) |
+| `btree_table_range_scan_64/slice_store` | `7,035.5 ns` (`7.0355 µs`) | — | `scan_table` returning 64 consecutive rows (`400..=463`, ~110 ns/row) |
+| `btree_index_range_scan_64/slice_store` | `9,889.4 ns` (`9.8894 µs`) | — | `scan_index_binary` returning 64 consecutive index entries (~155 ns/entry) |
 
 ## Guardrail Notes
 

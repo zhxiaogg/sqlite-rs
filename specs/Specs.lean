@@ -15,4 +15,8 @@ import Specs.BTree.Page
 import Specs.BTree.Overflow
 import Specs.BTree.Ownership
 import Specs.BTree.FreeList
+import Specs.BTree.Key
+import Specs.BTree.Map
+import Specs.BTree.Tree
+import Specs.BTree.Cursor
 import Specs.Record
