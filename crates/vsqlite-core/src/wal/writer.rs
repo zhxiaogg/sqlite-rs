@@ -9,6 +9,8 @@ use crate::wal_codec::{
 };
 use crate::Error;
 
+use super::recover::WalRecovery;
+
 /// Appends checksum-chained SQLite3 WAL frames to a [`DiskFile`] and establishes
 /// a durability barrier via [`DiskFile::sync`] on every commit.
 pub struct WalWriter<F: DiskFile> {
@@ -43,6 +45,27 @@ impl<F: DiskFile> WalWriter<F> {
             frame_count: 0,
             running_checksum: init_checksum,
             last_db_size: 0,
+        })
+    }
+
+    /// Resumes writing to an existing `.db-wal` file from a [`WalRecovery`] state.
+    ///
+    /// Subsequent [`WalWriter::commit_frames`] calls overwrite any trailing
+    /// uncommitted or torn bytes starting immediately after `recovery.mx_frame`,
+    /// chaining checksums from `recovery.last_checksum`.
+    ///
+    /// Returns [`Error::InvalidHeader`] if `recovery.header` is `None`.
+    pub fn from_recovered(file: F, recovery: &WalRecovery) -> Result<Self, Error> {
+        let header = match recovery.header {
+            Some(h) => h,
+            None => return Err(Error::InvalidHeader),
+        };
+        Ok(Self {
+            file,
+            header,
+            frame_count: recovery.mx_frame,
+            running_checksum: recovery.last_checksum,
+            last_db_size: recovery.db_size,
         })
     }
 

@@ -4,6 +4,8 @@
 //! `#![forbid(unsafe_code)]`, panic-free on untrusted input, and written in the
 //! Aeneas-compatible safe Rust subset.
 
+mod index;
+mod recover;
 mod writer;
 
 use alloc::vec::Vec;
@@ -14,6 +16,8 @@ use crate::wal_codec::{
 };
 use crate::Error;
 
+pub use index::{FrameNo, WalIndex, WalIndexEntry};
+pub use recover::{recover_wal, recover_wal_file, WalRecovery};
 pub use writer::WalWriter;
 
 /// A decoded WAL frame paired with its page payload bytes.

@@ -49,7 +49,10 @@ pub enum Error {
 }
 
 pub mod wal;
-pub use wal::{decode_committed_prefix, WalFrame, WalWriter};
+pub use wal::{
+    decode_committed_prefix, recover_wal, recover_wal_file, FrameNo, WalFrame, WalIndex,
+    WalIndexEntry, WalRecovery, WalWriter,
+};
 
 /// Checks whether a 16-byte prefix matches the SQLite3 file format magic header.
 pub fn has_sqlite_magic(input: &[u8]) -> Result<bool, Error> {
