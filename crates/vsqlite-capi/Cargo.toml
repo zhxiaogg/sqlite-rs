@@ -1,0 +1,19 @@
+[package]
+name = "vsqlite-capi"
+version = "0.1.0"
+description = "Thin, audited libsqlite3 C-ABI drop-in FFI shim over vsqlite-sql with Kani and Miri verification"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "vsqlite_capi"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+vsqlite-core = { path = "../vsqlite-core" }
+vsqlite-sql = { path = "../vsqlite-sql" }
+vsqlite-vfs = { path = "../vsqlite-vfs" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
