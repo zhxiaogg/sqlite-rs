@@ -1,7 +1,10 @@
 use alloc::vec::Vec;
 
 use crate::vfs::DiskFile;
-use crate::wal::{recover_wal_file, WalIndex, WalRecovery, WalWriter};
+use crate::wal::{
+    checkpoint_wal, recover_wal_file, CheckpointMode, CheckpointReport, WalIndex, WalRecovery,
+    WalWriter,
+};
 
 use super::{PageCache, PageNo, PageSlotId, PagerError, TxMode};
 
@@ -126,6 +129,26 @@ impl<F: DiskFile> Pager<F> {
         self.cache = PageCache::new(self.cache.capacity())?;
         self.snapshot = None;
         Ok(recovery)
+    }
+
+    /// Checkpoints committed WAL frames from the attached `.db-wal` file into the
+    /// main `.db` file, syncs `.db`, resets the WAL header (`salt_1 += 1`,
+    /// `checkpoint_seq += 1`), syncs `.db-wal`, and clears [`WalIndex`] and the
+    /// page cache.
+    ///
+    /// Requires the pager to be in [`TxMode::Idle`].
+    pub fn checkpoint(&mut self, mode: CheckpointMode) -> Result<CheckpointReport, PagerError> {
+        if self.mode != TxMode::Idle {
+            return Err(PagerError::TransactionActive);
+        }
+        let report = match self.wal_file.as_mut() {
+            Some(wal) => checkpoint_wal(&mut self.file, wal, mode)?,
+            None => CheckpointReport::empty(),
+        };
+        self.wal_index.clear();
+        self.cache = PageCache::new(self.cache.capacity())?;
+        self.snapshot = None;
+        Ok(report)
     }
 
     /// Starts a read transaction. A read can be upgraded to a write while idle

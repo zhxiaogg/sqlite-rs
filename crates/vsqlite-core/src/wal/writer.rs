@@ -9,7 +9,7 @@ use crate::wal_codec::{
 };
 use crate::Error;
 
-use super::recover::WalRecovery;
+use super::recover::{recover_wal_file, WalRecovery};
 
 /// Appends checksum-chained SQLite3 WAL frames to a [`DiskFile`] and establishes
 /// a durability barrier via [`DiskFile::sync`] on every commit.
@@ -108,6 +108,23 @@ impl<F: DiskFile> WalWriter<F> {
     /// Consumes the writer and returns the underlying WAL file.
     pub fn into_file(self) -> F {
         self.file
+    }
+
+    /// Re-synchronizes writer state (`header`, `frame_count`, `running_checksum`,
+    /// `last_db_size`) by running [`recover_wal_file`] on the underlying WAL file.
+    ///
+    /// Useful after a WAL checkpoint resets `salt_1` and `checkpoint_seq` in place.
+    pub fn refresh_from_file(&mut self) -> Result<WalRecovery, Error> {
+        let recovery = recover_wal_file(&self.file)?;
+        let header = match recovery.header {
+            Some(h) => h,
+            None => return Err(Error::InvalidHeader),
+        };
+        self.header = header;
+        self.frame_count = recovery.mx_frame;
+        self.running_checksum = recovery.last_checksum;
+        self.last_db_size = recovery.db_size;
+        Ok(recovery)
     }
 
     /// Appends a transaction's dirty pages as chained WAL frames and issues `file.sync()`.

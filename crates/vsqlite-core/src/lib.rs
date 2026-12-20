@@ -50,8 +50,9 @@ pub enum Error {
 
 pub mod wal;
 pub use wal::{
-    decode_committed_prefix, recover_wal, recover_wal_file, FrameNo, WalFrame, WalIndex,
-    WalIndexEntry, WalRecovery, WalWriter,
+    checkpoint_full, checkpoint_passive, checkpoint_wal, decode_committed_prefix, recover_wal,
+    recover_wal_file, CheckpointMode, CheckpointReport, FrameNo, WalFrame, WalIndex, WalIndexEntry,
+    WalRecovery, WalWriter,
 };
 
 /// Checks whether a 16-byte prefix matches the SQLite3 file format magic header.

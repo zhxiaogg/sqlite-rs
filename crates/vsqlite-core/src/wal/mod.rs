@@ -4,6 +4,7 @@
 //! `#![forbid(unsafe_code)]`, panic-free on untrusted input, and written in the
 //! Aeneas-compatible safe Rust subset.
 
+mod checkpoint;
 mod index;
 mod recover;
 mod writer;
@@ -16,6 +17,9 @@ use crate::wal_codec::{
 };
 use crate::Error;
 
+pub use checkpoint::{
+    checkpoint_full, checkpoint_passive, checkpoint_wal, CheckpointMode, CheckpointReport,
+};
 pub use index::{FrameNo, WalIndex, WalIndexEntry};
 pub use recover::{recover_wal, recover_wal_file, WalRecovery};
 pub use writer::WalWriter;
