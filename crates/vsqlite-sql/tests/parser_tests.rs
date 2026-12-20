@@ -373,6 +373,7 @@ fn parse_create_and_drop_view() {
             name,
             columns,
             query,
+            ..
         }) => {
             assert!(temporary);
             assert!(if_not_exists);

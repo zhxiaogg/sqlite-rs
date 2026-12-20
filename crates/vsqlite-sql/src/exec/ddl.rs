@@ -10,7 +10,10 @@ use vsqlite_core::{
     FreelistState, KeyBound, PageConfig, PageKind, PageNo, ParsedCell, RecordValue, SlottedPage,
 };
 
-use crate::binder::{BoundCreateIndex, BoundCreateTable, BoundDropIndex, BoundDropTable, BoundIndex};
+use crate::binder::{
+    BoundCreateIndex, BoundCreateTable, BoundCreateView, BoundDropIndex, BoundDropTable,
+    BoundDropView, BoundIndex,
+};
 use crate::exec::decode_table_row;
 use crate::exec::index::{encode_index_key, find_unique_conflict};
 use crate::SqlError;
@@ -228,6 +231,61 @@ pub fn exec_drop_index<S: BTreePageStoreMut>(
         }
     }
 
+    Ok(true)
+}
+
+/// Executes `CREATE VIEW [IF NOT EXISTS]`, inserting a 5-column `view` entry
+/// with `rootpage = 0` into page-1 `sqlite_schema`.
+pub fn exec_create_view<S: BTreePageStoreMut>(
+    store: &mut S,
+    freelist: &mut FreelistState,
+    stmt: &BoundCreateView,
+) -> Result<bool, SqlError> {
+    if stmt.already_exists {
+        if stmt.stmt.if_not_exists {
+            return Ok(false);
+        }
+        return Err(SqlError::Bind(format!(
+            "view {} already exists",
+            stmt.stmt.name
+        )));
+    }
+
+    insert_schema_row(
+        store,
+        freelist,
+        "view",
+        &stmt.stmt.name,
+        &stmt.stmt.name,
+        0,
+        &stmt.stmt.raw_sql,
+    )?;
+
+    Ok(true)
+}
+
+/// Executes `DROP VIEW [IF EXISTS]`, deleting the view's `sqlite_schema` entry
+/// from page 1.
+pub fn exec_drop_view<S: BTreePageStoreMut>(
+    store: &mut S,
+    freelist: &mut FreelistState,
+    stmt: &BoundDropView,
+) -> Result<bool, SqlError> {
+    let Some(ref schema) = stmt.existing else {
+        if stmt.if_exists {
+            return Ok(false);
+        }
+        return Err(SqlError::Bind(format!("no such view: {}", stmt.name)));
+    };
+    let schema_rowid = stmt.schema_rowid.ok_or_else(|| {
+        SqlError::Corrupt(format!(
+            "view '{}' missing from sqlite_schema entries",
+            schema.name
+        ))
+    })?;
+
+    let page1 = PageNo::new(1)?;
+    delete_table(store, freelist, page1, schema_rowid)?;
     Ok(true)
 }
 

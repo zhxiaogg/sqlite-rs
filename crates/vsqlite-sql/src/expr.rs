@@ -152,6 +152,22 @@ pub fn eval_expr(expr: &BoundExpr, ctx: &RowContext<'_>) -> Result<Value, SqlErr
             let out = if *negated { !matched } else { matched };
             Ok(Value::Integer(if out { 1 } else { 0 }))
         }
+        BoundExpr::Glob {
+            expr,
+            pattern,
+            negated,
+        } => {
+            let val = eval_expr(expr, ctx)?;
+            let pat = eval_expr(pattern, ctx)?;
+            if val.is_null() || pat.is_null() {
+                return Ok(Value::Null);
+            }
+            let text_s = value_to_string(&val);
+            let pat_s = value_to_string(&pat);
+            let matched = sqlite_glob(&text_s, &pat_s);
+            let out = if *negated { !matched } else { matched };
+            Ok(Value::Integer(if out { 1 } else { 0 }))
+        }
         BoundExpr::Case {
             operand,
             when_clauses,
@@ -184,6 +200,7 @@ pub fn eval_expr(expr: &BoundExpr, ctx: &RowContext<'_>) -> Result<Value, SqlErr
             name,
             args,
             is_wildcard,
+            ..
         } => eval_function(name, args, *is_wildcard, ctx),
     }
 }
@@ -291,12 +308,12 @@ fn eval_binary(
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Num {
+pub(crate) enum Num {
     Int(i64),
     Real(f64),
 }
 
-fn to_number(v: &Value) -> Num {
+pub(crate) fn to_number(v: &Value) -> Num {
     match v {
         Value::Null => Num::Int(0),
         Value::Integer(i) => Num::Int(*i),
@@ -468,7 +485,7 @@ fn eval_cast(v: Value, affinity: Affinity) -> Value {
     }
 }
 
-fn value_to_string(v: &Value) -> String {
+pub(crate) fn value_to_string(v: &Value) -> String {
     match v {
         Value::Null => String::new(),
         Value::Integer(i) => i.to_string(),
@@ -573,6 +590,128 @@ fn ascii_ci_eq(a: char, b: char) -> bool {
     } else {
         a == b
     }
+}
+
+/// Iterative SQLite `GLOB` matcher (case-sensitive, `*` = 0+ chars, `?` = 1 char,
+/// `[...]` / `[^...]` character classes with ranges `a-z`).
+pub fn sqlite_glob(text: &str, pattern: &str) -> bool {
+    let t: Vec<char> = text.chars().collect();
+    let p: Vec<char> = pattern.chars().collect();
+
+    #[derive(Clone)]
+    enum GlobTok {
+        Star,
+        AnyOne,
+        Lit(char),
+        Class { negated: bool, items: Vec<(char, char)> },
+    }
+
+    let mut toks = Vec::with_capacity(p.len());
+    let mut i = 0usize;
+    while i < p.len() {
+        match p[i] {
+            '*' => {
+                if !matches!(toks.last(), Some(GlobTok::Star)) {
+                    toks.push(GlobTok::Star);
+                }
+                i += 1;
+            }
+            '?' => {
+                toks.push(GlobTok::AnyOne);
+                i += 1;
+            }
+            '[' => {
+                let mut j = i + 1;
+                let negated = if j < p.len() && p[j] == '^' {
+                    j += 1;
+                    true
+                } else {
+                    false
+                };
+                let mut items = Vec::new();
+                let mut closed = false;
+                let start_j = j;
+                while j < p.len() {
+                    if p[j] == ']' && j > start_j {
+                        closed = true;
+                        j += 1;
+                        break;
+                    }
+                    let lo = p[j];
+                    if j + 2 < p.len() && p[j + 1] == '-' && p[j + 2] != ']' {
+                        let hi = p[j + 2];
+                        items.push((lo, hi));
+                        j += 3;
+                    } else {
+                        items.push((lo, lo));
+                        j += 1;
+                    }
+                }
+                if closed {
+                    toks.push(GlobTok::Class { negated, items });
+                    i = j;
+                } else {
+                    // Unclosed `[` never matches in SQLite GLOB.
+                    return false;
+                }
+            }
+            c => {
+                toks.push(GlobTok::Lit(c));
+                i += 1;
+            }
+        }
+    }
+
+    let mut ti = 0usize;
+    let mut pi = 0usize;
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti: usize = 0;
+
+    while ti < t.len() {
+        if pi < toks.len() {
+            match &toks[pi] {
+                GlobTok::Star => {
+                    star_pi = Some(pi);
+                    star_ti = ti;
+                    pi += 1;
+                    continue;
+                }
+                GlobTok::AnyOne => {
+                    ti += 1;
+                    pi += 1;
+                    continue;
+                }
+                GlobTok::Lit(c) if t[ti] == *c => {
+                    ti += 1;
+                    pi += 1;
+                    continue;
+                }
+                GlobTok::Class { negated, items } => {
+                    let ch = t[ti];
+                    let in_set = items.iter().any(|&(lo, hi)| ch >= lo && ch <= hi);
+                    let ok = if *negated { !in_set } else { in_set };
+                    if ok {
+                        ti += 1;
+                        pi += 1;
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(sp) = star_pi {
+            star_ti += 1;
+            ti = star_ti;
+            pi = sp + 1;
+        } else {
+            return false;
+        }
+    }
+
+    while pi < toks.len() && matches!(toks[pi], GlobTok::Star) {
+        pi += 1;
+    }
+    pi == toks.len()
 }
 
 fn eval_function(
@@ -746,6 +885,200 @@ fn eval_function(
             };
             Ok(Value::Text(out))
         }
+        "TRIM" | "LTRIM" | "RTRIM" => {
+            if args.len() != 1 && args.len() != 2 {
+                return Err(SqlError::Bind(format!(
+                    "{name}() requires 1 or 2 arguments"
+                )));
+            }
+            let s_val = eval_expr(&args[0], ctx)?;
+            if s_val.is_null() {
+                return Ok(Value::Null);
+            }
+            let chars_to_trim: Vec<char> = if args.len() == 2 {
+                let c_val = eval_expr(&args[1], ctx)?;
+                if c_val.is_null() {
+                    return Ok(Value::Null);
+                }
+                value_to_string(&c_val).chars().collect()
+            } else {
+                vec![' ']
+            };
+            let s = value_to_string(&s_val);
+            let pred = |c: char| chars_to_trim.contains(&c);
+            let trimmed = match name {
+                "TRIM" => s.trim_matches(pred),
+                "LTRIM" => s.trim_start_matches(pred),
+                "RTRIM" => s.trim_end_matches(pred),
+                _ => unreachable!(),
+            };
+            Ok(Value::Text(trimmed.to_owned()))
+        }
+        "REPLACE" => {
+            if args.len() != 3 {
+                return Err(SqlError::Bind(
+                    "REPLACE() requires exactly 3 arguments".into(),
+                ));
+            }
+            let x = eval_expr(&args[0], ctx)?;
+            let y = eval_expr(&args[1], ctx)?;
+            let z = eval_expr(&args[2], ctx)?;
+            if x.is_null() || y.is_null() || z.is_null() {
+                return Ok(Value::Null);
+            }
+            let xs = value_to_string(&x);
+            let ys = value_to_string(&y);
+            let zs = value_to_string(&z);
+            if ys.is_empty() {
+                Ok(Value::Text(xs))
+            } else {
+                Ok(Value::Text(xs.replace(&ys, &zs)))
+            }
+        }
+        "INSTR" => {
+            if args.len() != 2 {
+                return Err(SqlError::Bind(
+                    "INSTR() requires exactly 2 arguments".into(),
+                ));
+            }
+            let x = eval_expr(&args[0], ctx)?;
+            let y = eval_expr(&args[1], ctx)?;
+            if x.is_null() || y.is_null() {
+                return Ok(Value::Null);
+            }
+            if let (Value::Blob(xb), Value::Blob(yb)) = (&x, &y) {
+                if yb.is_empty() {
+                    return Ok(Value::Integer(1));
+                }
+                let pos = xb
+                    .windows(yb.len())
+                    .position(|w| w == yb.as_slice())
+                    .map(|p| (p + 1) as i64)
+                    .unwrap_or(0);
+                return Ok(Value::Integer(pos));
+            }
+            let xs = value_to_string(&x);
+            let ys = value_to_string(&y);
+            if ys.is_empty() {
+                return Ok(Value::Integer(1));
+            }
+            match xs.find(&ys) {
+                Some(byte_idx) => {
+                    let char_idx = xs[..byte_idx].chars().count() as i64 + 1;
+                    Ok(Value::Integer(char_idx))
+                }
+                None => Ok(Value::Integer(0)),
+            }
+        }
+        "ROUND" => {
+            if args.len() != 1 && args.len() != 2 {
+                return Err(SqlError::Bind(
+                    "ROUND() requires 1 or 2 arguments".into(),
+                ));
+            }
+            let x = eval_expr(&args[0], ctx)?;
+            if x.is_null() {
+                return Ok(Value::Null);
+            }
+            let digits = if args.len() == 2 {
+                let y = eval_expr(&args[1], ctx)?;
+                if y.is_null() {
+                    return Ok(Value::Null);
+                }
+                to_i64(&y).clamp(0, 30) as i32
+            } else {
+                0
+            };
+            let val = to_f64(&x);
+            let rounded = sqlite_round(val, digits);
+            let norm = if rounded == 0.0 { 0.0 } else { rounded };
+            Ok(Value::from_f64(norm))
+        }
+        "HEX" => {
+            if args.len() != 1 {
+                return Err(SqlError::Bind("HEX() requires exactly 1 argument".into()));
+            }
+            let v = eval_expr(&args[0], ctx)?;
+            let bytes: Vec<u8> = match v {
+                Value::Null => return Ok(Value::Text(String::new())),
+                Value::Blob(b) => b,
+                other => value_to_string(&other).into_bytes(),
+            };
+            const HEX_CHARS: &[u8; 16] = b"0123456789ABCDEF";
+            let mut out = String::with_capacity(bytes.len() * 2);
+            for b in bytes {
+                out.push(HEX_CHARS[(b >> 4) as usize] as char);
+                out.push(HEX_CHARS[(b & 0x0F) as usize] as char);
+            }
+            Ok(Value::Text(out))
+        }
+        "ZEROBLOB" => {
+            if args.len() != 1 {
+                return Err(SqlError::Bind(
+                    "ZEROBLOB() requires exactly 1 argument".into(),
+                ));
+            }
+            let v = eval_expr(&args[0], ctx)?;
+            if v.is_null() {
+                return Ok(Value::Blob(Vec::new()));
+            }
+            let n = to_i64(&v);
+            if n <= 0 {
+                return Ok(Value::Blob(Vec::new()));
+            }
+            let len = usize::try_from(n).unwrap_or(usize::MAX);
+            if len > 16 * 1024 * 1024 {
+                return Err(SqlError::Exec("string or blob too big".into()));
+            }
+            Ok(Value::Blob(vec![0u8; len]))
+        }
+        "LIKE" => {
+            if args.len() != 2 && args.len() != 3 {
+                return Err(SqlError::Bind(
+                    "LIKE() requires 2 or 3 arguments".into(),
+                ));
+            }
+            let pat = eval_expr(&args[0], ctx)?;
+            let val = eval_expr(&args[1], ctx)?;
+            let esc = if args.len() == 3 {
+                let ev = eval_expr(&args[2], ctx)?;
+                if ev.is_null() {
+                    return Ok(Value::Null);
+                }
+                let s = value_to_string(&ev);
+                let mut chars = s.chars();
+                let ch = chars.next().ok_or_else(|| {
+                    SqlError::Exec("ESCAPE expression must be a single character".into())
+                })?;
+                if chars.next().is_some() {
+                    return Err(SqlError::Exec(
+                        "ESCAPE expression must be a single character".into(),
+                    ));
+                }
+                Some(ch)
+            } else {
+                None
+            };
+            if pat.is_null() || val.is_null() {
+                return Ok(Value::Null);
+            }
+            let matched = sqlite_like(&value_to_string(&val), &value_to_string(&pat), esc);
+            Ok(Value::Integer(if matched { 1 } else { 0 }))
+        }
+        "GLOB" => {
+            if args.len() != 2 {
+                return Err(SqlError::Bind(
+                    "GLOB() requires exactly 2 arguments".into(),
+                ));
+            }
+            let pat = eval_expr(&args[0], ctx)?;
+            let val = eval_expr(&args[1], ctx)?;
+            if pat.is_null() || val.is_null() {
+                return Ok(Value::Null);
+            }
+            let matched = sqlite_glob(&value_to_string(&val), &value_to_string(&pat));
+            Ok(Value::Integer(if matched { 1 } else { 0 }))
+        }
         "MIN" | "MAX" => {
             if args.len() < 2 {
                 return Err(SqlError::Exec(format!(
@@ -773,4 +1106,67 @@ fn eval_function(
         }
         other => Err(SqlError::Exec(format!("no such function: {other}"))),
     }
+}
+
+/// Exact SQLite `ROUND(val, digits)` matching SQLite's decimal-formatted
+/// round-half-away-from-zero semantics on IEEE-754 binary64 values.
+fn sqlite_round(val: f64, digits: i32) -> f64 {
+    if !val.is_finite() || val.abs() >= 4503599627370496.0 {
+        return val;
+    }
+    if digits <= 0 {
+        return val.round();
+    }
+    let neg = val.is_sign_negative();
+    let d = (digits as usize).min(30);
+    let prec = d + 25;
+    let formatted = format!("{:.prec$}", val.abs());
+    let Some((int_str, frac_str)) = formatted.split_once('.') else {
+        return val;
+    };
+    let frac_bytes = frac_str.as_bytes();
+    if frac_bytes.len() <= d {
+        return val;
+    }
+    let round_up = frac_bytes[d] >= b'5';
+    let mut int_digits: Vec<u8> = int_str.bytes().collect();
+    let mut frac_digits: Vec<u8> = frac_bytes[..d].to_vec();
+    if round_up {
+        let mut carry = true;
+        for b in frac_digits.iter_mut().rev() {
+            if !carry {
+                break;
+            }
+            if *b == b'9' {
+                *b = b'0';
+            } else {
+                *b += 1;
+                carry = false;
+            }
+        }
+        if carry {
+            for b in int_digits.iter_mut().rev() {
+                if !carry {
+                    break;
+                }
+                if *b == b'9' {
+                    *b = b'0';
+                } else {
+                    *b += 1;
+                    carry = false;
+                }
+            }
+            if carry {
+                int_digits.insert(0, b'1');
+            }
+        }
+    }
+    let mut out = String::with_capacity(int_digits.len() + 1 + frac_digits.len() + 1);
+    if neg {
+        out.push('-');
+    }
+    out.push_str(&String::from_utf8_lossy(&int_digits));
+    out.push('.');
+    out.push_str(&String::from_utf8_lossy(&frac_digits));
+    out.parse::<f64>().unwrap_or(val)
 }

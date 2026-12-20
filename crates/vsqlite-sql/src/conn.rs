@@ -21,9 +21,12 @@ use crate::ast::{
 };
 use crate::binder::{bind_statement, BoundStatement};
 use crate::catalog::{load_catalog, Catalog};
-use crate::exec::ddl::{exec_create_index, exec_create_table, exec_drop_index, exec_drop_table};
+use crate::exec::ddl::{
+    exec_create_index, exec_create_table, exec_create_view, exec_drop_index, exec_drop_table,
+    exec_drop_view,
+};
 use crate::exec::dml::{exec_delete, exec_insert, exec_update};
-use crate::exec::execute_plan;
+use crate::exec::{execute_plan, execute_plan_batched, execute_plan_row_by_row};
 use crate::parser::parse_sql;
 use crate::plan::{explain_query_plan, plan_select};
 use crate::tx::{TxMachine, TxState};
@@ -545,7 +548,82 @@ impl<F: DiskFile> Connection<F> {
                     Ok((ExecResult::Ddl, changed))
                 })
             }
+            BoundStatement::CreateView(cv) => {
+                self.run_write_statement(|_conn, store, freelist| {
+                    let changed = exec_create_view(store, freelist, &cv)?;
+                    Ok((ExecResult::Ddl, changed))
+                })
+            }
+            BoundStatement::DropView(dv) => {
+                self.run_write_statement(|_conn, store, freelist| {
+                    let changed = exec_drop_view(store, freelist, &dv)?;
+                    Ok((ExecResult::Ddl, changed))
+                })
+            }
         }
+    }
+
+    /// Executes a `SELECT` query strictly through the row-by-row pull [`Operator`] pipeline.
+    /// Useful for differential and row-vs-batch equivalence testing.
+    pub fn query_row_by_row(&mut self, sql: &str) -> Result<QueryResult, SqlError> {
+        let stmts = parse_sql(sql)?;
+        if stmts.len() != 1 {
+            return Err(SqlError::Syntax(format!(
+                "expected 1 SQL statement, found {}",
+                stmts.len()
+            )));
+        }
+        let (bound, _) = bind_statement(&stmts[0], &self.catalog)?;
+        let BoundStatement::Select(sel) = bound else {
+            return Err(SqlError::Exec("query_row_by_row expects a SELECT statement".into()));
+        };
+        let plan = plan_select(&sel);
+        let columns: Vec<String> = sel.projections.iter().map(|p| p.name.clone()).collect();
+        let rows = self.run_read_plan(|store| execute_plan_row_by_row(&plan, store, &[]))?;
+        Ok(QueryResult { columns, rows })
+    }
+
+    /// Executes a `SELECT` query through the mini-batch (`RowBatch`) pipeline with an explicit `batch_size`.
+    pub fn query_batched(&mut self, sql: &str, batch_size: usize) -> Result<QueryResult, SqlError> {
+        let stmts = parse_sql(sql)?;
+        if stmts.len() != 1 {
+            return Err(SqlError::Syntax(format!(
+                "expected 1 SQL statement, found {}",
+                stmts.len()
+            )));
+        }
+        let (bound, _) = bind_statement(&stmts[0], &self.catalog)?;
+        let BoundStatement::Select(sel) = bound else {
+            return Err(SqlError::Exec("query_batched expects a SELECT statement".into()));
+        };
+        let plan = plan_select(&sel);
+        let columns: Vec<String> = sel.projections.iter().map(|p| p.name.clone()).collect();
+        let rows = self.run_read_plan(|store| execute_plan_batched(&plan, store, &[], batch_size))?;
+        Ok(QueryResult { columns, rows })
+    }
+
+    fn run_read_plan<T, FRead>(&mut self, f: FRead) -> Result<T, SqlError>
+    where
+        FRead: FnOnce(&mut PagerPageStore<'_, F>) -> Result<T, SqlError>,
+    {
+        let usable_size = self.usable_size();
+        let page_count = self.freelist.page_count;
+        let started_read = if self.tx.state() == TxState::Idle {
+            self.tx.begin_read()?;
+            self.pager.begin_read()?;
+            true
+        } else {
+            false
+        };
+        let result = {
+            let mut store = PagerPageStore::new(&mut self.pager, page_count, usable_size)?;
+            f(&mut store)
+        };
+        if started_read {
+            let _ = self.pager.rollback();
+            let _ = self.tx.end_read();
+        }
+        result
     }
 
     fn exec_begin(&mut self) -> Result<ExecResult, SqlError> {
@@ -634,6 +712,131 @@ impl<F: DiskFile> Connection<F> {
                 columns: vec!["journal_mode".into()],
                 rows: vec![vec![Value::Text("wal".into())]],
             }),
+            "page_size" => Ok(QueryResult {
+                columns: vec!["page_size".into()],
+                rows: vec![vec![Value::Integer(i64::from(self.header.page_size))]],
+            }),
+            "page_count" => Ok(QueryResult {
+                columns: vec!["page_count".into()],
+                rows: vec![vec![Value::Integer(i64::from(self.freelist.page_count))]],
+            }),
+            "freelist_count" => Ok(QueryResult {
+                columns: vec!["freelist_count".into()],
+                rows: vec![vec![Value::Integer(i64::from(self.freelist.total_free))]],
+            }),
+            "user_version" => {
+                if let Some(val) = &pragma.value {
+                    let new_ver: i32 = match val {
+                        crate::ast::PragmaValue::Integer(n) => *n as i32,
+                        crate::ast::PragmaValue::Float(f) => *f as i32,
+                        crate::ast::PragmaValue::String(s) | crate::ast::PragmaValue::Ident(s) => {
+                            s.trim().parse::<i32>().unwrap_or(0)
+                        }
+                    };
+                    self.header.user_version = new_ver as u32;
+                    // Persist updated page-1 header durably through the write transaction path.
+                    self.run_write_statement(|_tx, _store, _fl| {
+                        Ok((
+                            ExecResult::Query(QueryResult {
+                                columns: Vec::new(),
+                                rows: Vec::new(),
+                            }),
+                            false,
+                        ))
+                    })?;
+                    Ok(QueryResult {
+                        columns: Vec::new(),
+                        rows: Vec::new(),
+                    })
+                } else {
+                    Ok(QueryResult {
+                        columns: vec!["user_version".into()],
+                        rows: vec![vec![Value::Integer(i64::from(
+                            self.header.user_version as i32,
+                        ))]],
+                    })
+                }
+            }
+            "index_list" => {
+                let cols = vec![
+                    "seq".into(),
+                    "name".into(),
+                    "unique".into(),
+                    "origin".into(),
+                    "partial".into(),
+                ];
+                let tbl_name = match &pragma.value {
+                    Some(crate::ast::PragmaValue::Ident(s))
+                    | Some(crate::ast::PragmaValue::String(s)) => s.as_str(),
+                    _ => {
+                        return Ok(QueryResult {
+                            columns: cols,
+                            rows: Vec::new(),
+                        });
+                    }
+                };
+                let mut rows = Vec::new();
+                for (seq, idx) in self.catalog.indexes_for_table(tbl_name).into_iter().enumerate() {
+                    let origin = if idx.sql.is_some() { "c" } else { "u" };
+                    let partial = idx
+                        .ddl
+                        .as_ref()
+                        .is_some_and(|d| d.where_clause.is_some());
+                    rows.push(vec![
+                        Value::Integer(seq as i64),
+                        Value::Text(idx.name.clone()),
+                        Value::Integer(if idx.unique { 1 } else { 0 }),
+                        Value::Text(origin.into()),
+                        Value::Integer(if partial { 1 } else { 0 }),
+                    ]);
+                }
+                Ok(QueryResult {
+                    columns: cols,
+                    rows,
+                })
+            }
+            "index_info" => {
+                let cols = vec!["seqno".into(), "cid".into(), "name".into()];
+                let idx_name = match &pragma.value {
+                    Some(crate::ast::PragmaValue::Ident(s))
+                    | Some(crate::ast::PragmaValue::String(s)) => s.as_str(),
+                    _ => {
+                        return Ok(QueryResult {
+                            columns: cols,
+                            rows: Vec::new(),
+                        });
+                    }
+                };
+                let mut rows = Vec::new();
+                if let Some(idx) = self.catalog.index(idx_name) {
+                    if let Some(ref ddl) = idx.ddl {
+                        let tbl = self.catalog.table(&idx.table_name);
+                        for (seqno, ic) in ddl.columns.iter().enumerate() {
+                            let col_name = match &ic.expr {
+                                crate::ast::Expr::ColumnRef { column, .. } => column.clone(),
+                                _ => String::new(),
+                            };
+                            let cid = tbl
+                                .and_then(|t| {
+                                    t.columns
+                                        .iter()
+                                        .position(|c| c.name.eq_ignore_ascii_case(&col_name))
+                                })
+                                .map(|p| p as i64)
+                                .unwrap_or(-1);
+                            rows.push(vec![
+                                Value::Integer(seqno as i64),
+                                Value::Integer(cid),
+                                Value::Text(col_name),
+                            ]);
+                        }
+                    }
+                }
+                Ok(QueryResult {
+                    columns: cols,
+                    rows,
+                })
+            }
             "table_info" => {
                 let tbl_name = match &pragma.value {
                     Some(crate::ast::PragmaValue::Ident(s))
@@ -655,12 +858,25 @@ impl<F: DiskFile> Connection<F> {
                 let mut rows = Vec::new();
                 if let Some(tbl) = self.catalog.table(tbl_name) {
                     for (idx, col) in tbl.columns.iter().enumerate() {
+                        let dflt_val = tbl
+                            .ddl
+                            .columns
+                            .get(idx)
+                            .and_then(|cdef| {
+                                cdef.constraints.iter().find_map(|c| match c {
+                                    ColumnConstraint::Default(expr) => {
+                                        Some(Value::Text(render_default_expr(expr)))
+                                    }
+                                    _ => None,
+                                })
+                            })
+                            .unwrap_or(Value::Null);
                         rows.push(vec![
                             Value::Integer(idx as i64),
                             Value::Text(col.name.clone()),
                             Value::Text(col.type_name.clone().unwrap_or_default()),
                             Value::Integer(if col.not_null { 1 } else { 0 }),
-                            Value::Null,
+                            dflt_val,
                             Value::Integer(if col.is_primary_key { 1 } else { 0 }),
                         ]);
                     }

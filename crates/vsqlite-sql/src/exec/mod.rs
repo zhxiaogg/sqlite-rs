@@ -1,6 +1,9 @@
 //! Pull-based typed relational operator tree and DML/DDL executors over
 //! `vsqlite-core` Phase 2 B-Tree cursors and mutations.
 
+pub mod agg;
+pub mod batch;
+pub mod compound;
 pub mod ddl;
 pub mod dml;
 pub mod filter;
@@ -13,11 +16,16 @@ pub mod sort;
 
 use vsqlite_core::{decode_record, encode_record, BTreePageStore, RecordValue};
 
-use crate::binder::{BoundExpr, BoundOrderBy, BoundProjection, BoundTable};
+use crate::binder::{
+    BoundAggCall, BoundAggregate, BoundExpr, BoundOrderBy, BoundProjection, BoundTable,
+};
 use crate::plan::{plan_select, IndexColumnBound, QueryPlan};
 use crate::value::Value;
 use crate::SqlError;
 
+use agg::{HashAggregateOp, StreamAggregateOp};
+use batch::{build_batched_operator, is_batch_eligible, DEFAULT_BATCH_SIZE};
+use compound::CompoundQueryOp;
 use filter::FilterOp;
 use index::{BookmarkLookupOp, IndexRangeScanOp, IndexScanOp};
 use join::{HashJoinOp, NestedLoopJoinOp};
@@ -40,14 +48,42 @@ pub trait Operator {
     fn next(&mut self) -> Result<Option<ExecRow>, SqlError>;
 }
 
-/// Builds and executes a [`QueryPlan`] against a [`BTreePageStore`], collecting
-/// all projected output rows.
+/// Builds and executes a [`QueryPlan`] against a [`BTreePageStore`], automatically
+/// using the mini-batch (`RowBatch`) fast path for eligible scan/filter/aggregate plans.
 pub fn execute_plan<S: BTreePageStore>(
     plan: &QueryPlan,
     store: &mut S,
     params: &[Value],
 ) -> Result<Vec<Vec<Value>>, SqlError> {
+    if is_batch_eligible(plan) {
+        execute_plan_batched(plan, store, params, DEFAULT_BATCH_SIZE)
+    } else {
+        execute_plan_row_by_row(plan, store, params)
+    }
+}
+
+/// Executes a [`QueryPlan`] strictly through the pull-based row-by-row [`Operator`] pipeline.
+pub fn execute_plan_row_by_row<S: BTreePageStore>(
+    plan: &QueryPlan,
+    store: &mut S,
+    params: &[Value],
+) -> Result<Vec<Vec<Value>>, SqlError> {
     let mut op = build_operator(plan, store, params)?;
+    let mut rows = Vec::new();
+    while let Some(row) = op.next()? {
+        rows.push(row.values);
+    }
+    Ok(rows)
+}
+
+/// Executes a [`QueryPlan`] using the mini-batch (`RowBatch`) pipeline with explicit `batch_size`.
+pub fn execute_plan_batched<S: BTreePageStore>(
+    plan: &QueryPlan,
+    store: &mut S,
+    params: &[Value],
+    batch_size: usize,
+) -> Result<Vec<Vec<Value>>, SqlError> {
+    let mut op = build_batched_operator(plan, store, params, batch_size)?;
     let mut rows = Vec::new();
     while let Some(row) = op.next()? {
         rows.push(row.values);
@@ -169,6 +205,29 @@ pub fn build_operator<S: BTreePageStore>(
             let child = build_operator(input, store, params)?;
             let resolved = resolve_subqueries_in_expr(predicate, store, params)?;
             Ok(Box::new(FilterOp::new(child, resolved, params.to_vec())))
+        }
+        QueryPlan::StreamAggregate { input, aggregate } => {
+            let child = build_operator(input, store, params)?;
+            let resolved = resolve_aggregate_subqueries(aggregate, store, params)?;
+            Ok(Box::new(StreamAggregateOp::new(
+                child,
+                resolved,
+                params.to_vec(),
+            )?))
+        }
+        QueryPlan::HashAggregate { input, aggregate } => {
+            let child = build_operator(input, store, params)?;
+            let resolved = resolve_aggregate_subqueries(aggregate, store, params)?;
+            Ok(Box::new(HashAggregateOp::new(
+                child,
+                resolved,
+                params.to_vec(),
+            )?))
+        }
+        QueryPlan::Compound { left, op, right } => {
+            let l_op = build_operator(left, store, params)?;
+            let r_op = build_operator(right, store, params)?;
+            Ok(Box::new(CompoundQueryOp::new(l_op, *op, r_op)?))
         }
         QueryPlan::Sort { input, order_by } => {
             let child = build_operator(input, store, params)?;
@@ -319,6 +378,15 @@ pub fn resolve_subqueries_in_expr<S: BTreePageStore>(
                 .transpose()?,
             negated: *negated,
         }),
+        BoundExpr::Glob {
+            expr,
+            pattern,
+            negated,
+        } => Ok(BoundExpr::Glob {
+            expr: Box::new(resolve_subqueries_in_expr(expr, store, params)?),
+            pattern: Box::new(resolve_subqueries_in_expr(pattern, store, params)?),
+            negated: *negated,
+        }),
         BoundExpr::Case {
             operand,
             when_clauses,
@@ -358,6 +426,7 @@ pub fn resolve_subqueries_in_expr<S: BTreePageStore>(
             name,
             args,
             is_wildcard,
+            distinct,
         } => {
             let mut res_args = Vec::with_capacity(args.len());
             for a in args {
@@ -367,9 +436,45 @@ pub fn resolve_subqueries_in_expr<S: BTreePageStore>(
                 name: name.clone(),
                 args: res_args,
                 is_wildcard: *is_wildcard,
+                distinct: *distinct,
             })
         }
     }
+}
+
+/// Resolves any uncorrelated subqueries inside a [`BoundAggregate`]'s `group_by` and
+/// aggregate argument expressions.
+pub fn resolve_aggregate_subqueries<S: BTreePageStore>(
+    agg: &BoundAggregate,
+    store: &mut S,
+    params: &[Value],
+) -> Result<BoundAggregate, SqlError> {
+    let mut group_by = Vec::with_capacity(agg.group_by.len());
+    for g in &agg.group_by {
+        group_by.push(resolve_subqueries_in_expr(g, store, params)?);
+    }
+    let mut aggregates = Vec::with_capacity(agg.aggregates.len());
+    for call in &agg.aggregates {
+        aggregates.push(BoundAggCall {
+            func: call.func,
+            arg: call
+                .arg
+                .as_ref()
+                .map(|e| resolve_subqueries_in_expr(e, store, params))
+                .transpose()?,
+            separator: call
+                .separator
+                .as_ref()
+                .map(|e| resolve_subqueries_in_expr(e, store, params))
+                .transpose()?,
+            distinct: call.distinct,
+        });
+    }
+    Ok(BoundAggregate {
+        group_by,
+        aggregates,
+        input_col_count: agg.input_col_count,
+    })
 }
 
 /// Decodes a B-tree table cell payload into a full `Vec<Value>` matching `table.columns`,

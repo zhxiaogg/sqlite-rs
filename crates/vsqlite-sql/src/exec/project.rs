@@ -1,9 +1,11 @@
 //! `ProjectOp` and `DistinctOp` — projection evaluation and `SELECT DISTINCT` deduplication.
 
+use std::collections::HashSet;
+
 use crate::binder::BoundProjection;
 use crate::exec::{ExecRow, Operator};
 use crate::expr::{eval_expr, RowContext};
-use crate::value::{sql_is, Value};
+use crate::value::{Value, ValueKey};
 use crate::SqlError;
 
 /// Evaluates the `SELECT` projection list on each input row.
@@ -51,17 +53,17 @@ impl Operator for ProjectOp {
 }
 
 /// Deduplicates identical output rows using SQLite `IS` equality (where `NULL IS NULL`
-/// is true), preserving the order of first appearance.
+/// is true), preserving the order of first appearance via O(1) hash lookup.
 pub struct DistinctOp {
     input: Box<dyn Operator>,
-    seen: Vec<Vec<Value>>,
+    seen: HashSet<Vec<ValueKey>>,
 }
 
 impl DistinctOp {
     pub fn new(input: Box<dyn Operator>) -> Self {
         Self {
             input,
-            seen: Vec::new(),
+            seen: HashSet::new(),
         }
     }
 }
@@ -69,15 +71,8 @@ impl DistinctOp {
 impl Operator for DistinctOp {
     fn next(&mut self) -> Result<Option<ExecRow>, SqlError> {
         while let Some(row) = self.input.next()? {
-            let duplicate = self.seen.iter().any(|prev| {
-                prev.len() == row.values.len()
-                    && prev
-                        .iter()
-                        .zip(row.values.iter())
-                        .all(|(a, b)| sql_is(a, b).is_true())
-            });
-            if !duplicate {
-                self.seen.push(row.values.clone());
+            let key: Vec<ValueKey> = row.values.iter().map(ValueKey::from_value).collect();
+            if self.seen.insert(key) {
                 return Ok(Some(row));
             }
         }
