@@ -1,0 +1,10 @@
+[package]
+name = "vsqlite-sql"
+version = "0.1.0"
+description = "SQLite3 value/affinity semantics, sqlite_schema catalog, SQL parser, and verified transaction state machine"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+vsqlite-core = { path = "../vsqlite-core" }

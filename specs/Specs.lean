@@ -20,3 +20,5 @@ import Specs.BTree.Map
 import Specs.BTree.Tree
 import Specs.BTree.Cursor
 import Specs.Record
+import Specs.Sql.TxState
+import Specs.Sql.Value
