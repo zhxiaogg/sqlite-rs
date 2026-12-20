@@ -195,6 +195,10 @@ impl Parser {
             Ok(Statement::Rollback)
         } else if self.check_kw("PRAGMA") {
             Ok(Statement::Pragma(self.parse_pragma()?))
+        } else if self.consume_kw("EXPLAIN") {
+            self.expect_kw("QUERY")?;
+            self.expect_kw("PLAN")?;
+            Ok(Statement::ExplainQueryPlan(Box::new(self.parse_select()?)))
         } else {
             Err(self.err("expected SQL statement"))
         }

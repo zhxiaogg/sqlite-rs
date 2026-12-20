@@ -28,6 +28,7 @@ impl Operator for FilterOp {
         while let Some(row) = self.input.next()? {
             let ctx = RowContext {
                 rowid: row.rowid,
+                table_rowids: &row.table_rowids,
                 values: &row.values,
                 params: &self.params,
             };

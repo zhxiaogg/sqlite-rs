@@ -16,14 +16,16 @@ use vsqlite_core::{
 };
 use vsqlite_vfs::{PosixFile, SimDisk};
 
-use crate::ast::{ColumnConstraint, CreateTableStmt, Statement, TableConstraint};
+use crate::ast::{
+    ColumnConstraint, CreateIndexStmt, CreateTableStmt, Statement, TableConstraint,
+};
 use crate::binder::{bind_statement, BoundStatement};
 use crate::catalog::{load_catalog, Catalog};
-use crate::exec::ddl::{exec_create_table, exec_drop_table};
+use crate::exec::ddl::{exec_create_index, exec_create_table, exec_drop_index, exec_drop_table};
 use crate::exec::dml::{exec_delete, exec_insert, exec_update};
 use crate::exec::execute_plan;
 use crate::parser::parse_sql;
-use crate::plan::plan_select;
+use crate::plan::{explain_query_plan, plan_select};
 use crate::tx::{TxMachine, TxState};
 use crate::value::Value;
 use crate::SqlError;
@@ -466,6 +468,19 @@ impl<F: DiskFile> Connection<F> {
             BoundStatement::Commit => self.exec_commit(),
             BoundStatement::Rollback => self.exec_rollback(),
             BoundStatement::Select(sel) => self.exec_select(&sel, params).map(ExecResult::Query),
+            BoundStatement::ExplainQueryPlan(sel) => {
+                let plan = plan_select(&sel);
+                let rows = explain_query_plan(&plan);
+                Ok(ExecResult::Query(QueryResult {
+                    columns: vec![
+                        "id".into(),
+                        "parent".into(),
+                        "notused".into(),
+                        "detail".into(),
+                    ],
+                    rows,
+                }))
+            }
             BoundStatement::Pragma(p) => self.exec_pragma(&p).map(ExecResult::Query),
             BoundStatement::Insert(ins) => {
                 self.run_write_statement(|conn, store, freelist| {
@@ -514,6 +529,19 @@ impl<F: DiskFile> Connection<F> {
             BoundStatement::DropTable(dt) => {
                 self.run_write_statement(|_conn, store, freelist| {
                     let changed = exec_drop_table(store, freelist, &dt)?;
+                    Ok((ExecResult::Ddl, changed))
+                })
+            }
+            BoundStatement::CreateIndex(ci) => {
+                let canonical_sql = render_create_index_sql(&ci.stmt, &ci.columns);
+                self.run_write_statement(|_conn, store, freelist| {
+                    let changed = exec_create_index(store, freelist, &ci, &canonical_sql)?;
+                    Ok((ExecResult::Ddl, changed))
+                })
+            }
+            BoundStatement::DropIndex(di) => {
+                self.run_write_statement(|_conn, store, freelist| {
+                    let changed = exec_drop_index(store, freelist, &di)?;
                     Ok((ExecResult::Ddl, changed))
                 })
             }
@@ -681,6 +709,15 @@ impl<F: DiskFile> Connection<F> {
                             )?;
                         }
                     }
+                    for idx in self.catalog.indexes() {
+                        if idx.rootpage > 0 {
+                            validate_tree_binary(
+                                &mut store,
+                                PageNo::new(idx.rootpage)?,
+                                TreeKind::Index,
+                            )?;
+                        }
+                    }
                     Ok(())
                 })();
                 if started_read {
@@ -766,12 +803,21 @@ impl<F: DiskFile> Connection<F> {
                 if ddl_changed {
                     self.schema_changed = true;
                     // Reload in-memory catalog immediately from the dirty pager state.
-                    let mut store = PagerPageStore::new(
+                    // Roll back cleanly if catalog reload fails (e.g. corrupt schema).
+                    let reload = PagerPageStore::new(
                         &mut self.pager,
                         self.freelist.page_count,
                         usable_size,
-                    )?;
-                    self.catalog = load_catalog(&mut store)?;
+                    )
+                    .map_err(SqlError::from)
+                    .and_then(|mut store| load_catalog(&mut store));
+                    match reload {
+                        Ok(cat) => self.catalog = cat,
+                        Err(err) => {
+                            self.rollback_statement(autocommit, savepoint);
+                            return Err(err);
+                        }
+                    }
                 }
 
                 if autocommit {
@@ -1033,6 +1079,35 @@ fn render_create_table_sql(stmt: &CreateTableStmt) -> String {
             }
             TableConstraint::Check(_) | TableConstraint::ForeignKey { .. } => {}
         }
+    }
+    out.push(')');
+    out
+}
+
+/// Renders a canonical `CREATE [UNIQUE] INDEX` SQL string suitable for storing in
+/// `sqlite_schema.sql` (matching C `sqlite3`'s parser and catalog loader).
+fn render_create_index_sql(
+    stmt: &CreateIndexStmt,
+    cols: &[crate::binder::BoundIndexColumn],
+) -> String {
+    let mut out = if stmt.unique {
+        format!(
+            "CREATE UNIQUE INDEX {} ON {} (",
+            format_ident(&stmt.name),
+            format_ident(&stmt.table)
+        )
+    } else {
+        format!(
+            "CREATE INDEX {} ON {} (",
+            format_ident(&stmt.name),
+            format_ident(&stmt.table)
+        )
+    };
+    for (i, col) in cols.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&format_ident(&col.name));
     }
     out.push(')');
     out

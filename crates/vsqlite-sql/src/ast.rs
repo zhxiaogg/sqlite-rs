@@ -19,6 +19,7 @@ pub enum Statement {
     Commit,
     Rollback,
     Pragma(PragmaStmt),
+    ExplainQueryPlan(Box<SelectStmt>),
 }
 
 /// `CREATE [TEMP|TEMPORARY] TABLE [IF NOT EXISTS] name (...) [WITHOUT ROWID]`.

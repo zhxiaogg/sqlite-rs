@@ -1,9 +1,11 @@
 //! DML executors: `INSERT`, Halloween-safe `UPDATE`, and `DELETE` over
-//! `vsqlite-core` Phase 2 B-Tree mutation primitives (`insert_table`, `delete_table`).
+//! `vsqlite-core` Phase 2 B-Tree mutation primitives (`insert_table`, `delete_table`,
+//! `insert_index_binary`, `delete_index_binary`) with atomic secondary-index
+//! maintenance and `UNIQUE` constraint enforcement.
 
 use vsqlite_core::{
-    delete_table, insert_table, lookup_table, scan_table, BTreePageStoreMut, FreelistState,
-    KeyBound, PageNo,
+    delete_index_binary, delete_table, insert_index_binary, insert_table, lookup_table, scan_table,
+    BTreePageStoreMut, FreelistState, KeyBound, PageNo,
 };
 
 use crate::ast::ConflictAction;
@@ -11,7 +13,8 @@ use crate::binder::{
     BoundDelete, BoundInsert, BoundInsertSource, BoundTable, BoundUpdate, ColumnTarget,
     InsertTarget,
 };
-use crate::exec::{decode_table_row, encode_table_row, execute_plan};
+use crate::exec::index::{build_index_key_values, encode_index_key, find_unique_conflict};
+use crate::exec::{decode_table_row, encode_table_row, execute_plan, resolve_subqueries_in_expr};
 use crate::expr::{eval_expr, RowContext};
 use crate::plan::plan_select;
 use crate::value::{TriBool, Value};
@@ -24,7 +27,97 @@ pub struct DmlOutcome {
     pub last_insert_rowid: Option<i64>,
 }
 
-/// Executes a bound `INSERT` statement.
+/// Inserts a row's keys into every secondary index belonging to `table`.
+fn insert_all_index_entries<S: BTreePageStoreMut>(
+    store: &mut S,
+    freelist: &mut FreelistState,
+    table: &BoundTable,
+    rowid: i64,
+    values: &[Value],
+) -> Result<(), SqlError> {
+    for idx in &table.indexes {
+        let idx_root = PageNo::new(idx.rootpage).map_err(|e| {
+            SqlError::Corrupt(format!("invalid index rootpage {}: {e:?}", idx.rootpage))
+        })?;
+        let key_bytes = encode_index_key(&idx.columns, rowid, values)?;
+        insert_index_binary(store, freelist, idx_root, &key_bytes)?;
+    }
+    Ok(())
+}
+
+/// Deletes a row's keys from every secondary index belonging to `table`.
+fn delete_all_index_entries<S: BTreePageStoreMut>(
+    store: &mut S,
+    freelist: &mut FreelistState,
+    table: &BoundTable,
+    rowid: i64,
+    values: &[Value],
+) -> Result<(), SqlError> {
+    for idx in &table.indexes {
+        let idx_root = PageNo::new(idx.rootpage).map_err(|e| {
+            SqlError::Corrupt(format!("invalid index rootpage {}: {e:?}", idx.rootpage))
+        })?;
+        let key_vals = build_index_key_values(&idx.columns, rowid, values);
+        delete_index_binary(store, freelist, idx_root, &key_vals)?;
+    }
+    Ok(())
+}
+
+/// Deletes an existing row by `rowid` from both the table B-tree and all of its
+/// secondary indexes (used by `OR REPLACE` and `DELETE`).
+fn delete_row_and_indexes<S: BTreePageStoreMut>(
+    store: &mut S,
+    freelist: &mut FreelistState,
+    table: &BoundTable,
+    table_root: PageNo,
+    rowid: i64,
+) -> Result<bool, SqlError> {
+    let Some(payload) = lookup_table(store, table_root, rowid)? else {
+        return Ok(false);
+    };
+    if !table.indexes.is_empty() {
+        let old_values = decode_table_row(table, rowid, &payload)?;
+        delete_all_index_entries(store, freelist, table, rowid, &old_values)?;
+    }
+    let outcome = delete_table(store, freelist, table_root, rowid)?;
+    Ok(outcome.deleted)
+}
+
+/// Checks `UNIQUE` secondary indexes for a candidate `(rowid, values)` row.
+/// Returns `Ok(true)` if the row should be skipped (`OR IGNORE`), `Ok(false)` to
+/// proceed (after deleting any replaced rows for `OR REPLACE`), or `Err(Constraint)`.
+fn enforce_unique_indexes<S: BTreePageStoreMut>(
+    store: &mut S,
+    freelist: &mut FreelistState,
+    table: &BoundTable,
+    table_root: PageNo,
+    rowid: i64,
+    values: &[Value],
+    or_action: Option<ConflictAction>,
+) -> Result<bool, SqlError> {
+    for idx in &table.indexes {
+        if !idx.unique {
+            continue;
+        }
+        while let Some(conflict_rowid) = find_unique_conflict(store, idx, rowid, values)? {
+            match or_action {
+                Some(ConflictAction::Ignore) => return Ok(true),
+                Some(ConflictAction::Replace) => {
+                    delete_row_and_indexes(store, freelist, table, table_root, conflict_rowid)?;
+                }
+                _ => {
+                    return Err(SqlError::Constraint(format!(
+                        "UNIQUE constraint failed: index '{}' on table '{}'",
+                        idx.name, table.name
+                    )));
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Executes a bound `INSERT` statement with atomic secondary-index maintenance.
 pub fn exec_insert<S: BTreePageStoreMut>(
     store: &mut S,
     freelist: &mut FreelistState,
@@ -39,12 +132,13 @@ pub fn exec_insert<S: BTreePageStoreMut>(
     let source_rows: Vec<Vec<Value>> = match &stmt.source {
         BoundInsertSource::DefaultValues => vec![Vec::new()],
         BoundInsertSource::Values(rows) => {
-            let ctx = RowContext::empty(params);
             let mut out = Vec::with_capacity(rows.len());
             for row_exprs in rows {
                 let mut vals = Vec::with_capacity(row_exprs.len());
                 for expr in row_exprs {
-                    vals.push(eval_expr(expr, &ctx)?);
+                    let resolved = resolve_subqueries_in_expr(expr, store, params)?;
+                    let ctx = RowContext::empty(params);
+                    vals.push(eval_expr(&resolved, &ctx)?);
                 }
                 out.push(vals);
             }
@@ -135,10 +229,15 @@ pub fn exec_insert<S: BTreePageStoreMut>(
         }
 
         // Check rowid uniqueness.
-        if lookup_table(store, root, rowid)?.is_some() {
+        if let Some(existing_payload) = lookup_table(store, root, rowid)? {
             match stmt.or_action {
                 Some(ConflictAction::Ignore) => continue,
-                Some(ConflictAction::Replace) => {}
+                Some(ConflictAction::Replace) => {
+                    if !table.indexes.is_empty() {
+                        let old_vals = decode_table_row(table, rowid, &existing_payload)?;
+                        delete_all_index_entries(store, freelist, table, rowid, &old_vals)?;
+                    }
+                }
                 _ => {
                     return Err(SqlError::Constraint(format!(
                         "UNIQUE constraint failed: {}.rowid ({rowid})",
@@ -148,8 +247,14 @@ pub fn exec_insert<S: BTreePageStoreMut>(
             }
         }
 
+        // Check UNIQUE secondary indexes before inserting into table or indexes.
+        if enforce_unique_indexes(store, freelist, table, root, rowid, &values, stmt.or_action)? {
+            continue;
+        }
+
         let payload = encode_table_row(table, &values)?;
         insert_table(store, freelist, root, rowid, &payload)?;
+        insert_all_index_entries(store, freelist, table, rowid, &values)?;
         rows_affected += 1;
         last_insert_rowid = Some(rowid);
     }
@@ -160,7 +265,8 @@ pub fn exec_insert<S: BTreePageStoreMut>(
     })
 }
 
-/// Executes a bound `UPDATE` statement using a Halloween-safe materialize-then-mutate strategy.
+/// Executes a bound `UPDATE` statement using a Halloween-safe materialize-then-mutate
+/// strategy with atomic secondary-index maintenance.
 pub fn exec_update<S: BTreePageStoreMut>(
     store: &mut S,
     freelist: &mut FreelistState,
@@ -171,19 +277,37 @@ pub fn exec_update<S: BTreePageStoreMut>(
     let root = PageNo::new(table.rootpage)
         .map_err(|e| SqlError::Corrupt(format!("invalid rootpage {}: {e:?}", table.rootpage)))?;
 
+    // Resolve any uncorrelated subqueries in WHERE and SET expressions once.
+    let resolved_where = stmt
+        .where_clause
+        .as_ref()
+        .map(|e| resolve_subqueries_in_expr(e, store, params))
+        .transpose()?;
+    let mut resolved_assigns = Vec::with_capacity(stmt.assignments.len());
+    for assign in &stmt.assignments {
+        resolved_assigns.push((
+            assign.target.clone(),
+            assign.affinity,
+            resolve_subqueries_in_expr(&assign.expr, store, params)?,
+        ));
+    }
+
     // Phase 1: Scan & materialize all matching updates BEFORE any B-tree mutation
     // (guarantees immunity to the Halloween problem, e.g. `UPDATE t SET id = id + 100`).
+    struct PendingUpdate {
+        old_rowid: i64,
+        orig_values: Vec<Value>,
+        new_rowid: i64,
+        new_values: Vec<Value>,
+        new_payload: Vec<u8>,
+    }
     let raw_rows = scan_table(store, root, KeyBound::Unbounded, KeyBound::Unbounded)?;
-    let mut pending: Vec<(i64, i64, Vec<u8>)> = Vec::new();
+    let mut pending: Vec<PendingUpdate> = Vec::new();
 
     for (old_rowid, payload) in raw_rows {
         let orig_values = decode_table_row(table, old_rowid, &payload)?;
-        let ctx = RowContext {
-            rowid: Some(old_rowid),
-            values: &orig_values,
-            params,
-        };
-        if let Some(ref pred) = stmt.where_clause {
+        let ctx = RowContext::single(Some(old_rowid), &orig_values, params);
+        if let Some(ref pred) = resolved_where {
             let pv = eval_expr(pred, &ctx)?;
             if !TriBool::from_value(&pv).is_true() {
                 continue;
@@ -194,10 +318,10 @@ pub fn exec_update<S: BTreePageStoreMut>(
         let mut new_values = orig_values.clone();
         let mut skip_row = false;
 
-        for assign in &stmt.assignments {
-            let val = eval_expr(&assign.expr, &ctx)?;
-            match assign.target {
-                ColumnTarget::Rowid => {
+        for (target, affinity, expr) in &resolved_assigns {
+            let val = eval_expr(expr, &ctx)?;
+            match target {
+                ColumnTarget::Rowid | ColumnTarget::TableRowid(_) => {
                     if val.is_null() {
                         if stmt.or_action == Some(ConflictAction::Ignore) {
                             skip_row = true;
@@ -214,8 +338,8 @@ pub fn exec_update<S: BTreePageStoreMut>(
                     }
                 }
                 ColumnTarget::Slot(idx) => {
-                    let coerced = assign.affinity.apply(val);
-                    new_values[idx] = coerced;
+                    let coerced = affinity.apply(val);
+                    new_values[*idx] = coerced;
                 }
             }
         }
@@ -241,19 +365,42 @@ pub fn exec_update<S: BTreePageStoreMut>(
         }
 
         let new_payload = encode_table_row(table, &new_values)?;
-        pending.push((old_rowid, new_rowid, new_payload));
+        pending.push(PendingUpdate {
+            old_rowid,
+            orig_values,
+            new_rowid,
+            new_values,
+            new_payload,
+        });
     }
 
-    // Phase 2: Apply each materialized update row-by-row, enforcing SQLite's
-    // immediate PRIMARY KEY / rowid uniqueness check (while remaining Halloween-safe
-    // because all target rows were materialized in Phase 1).
+    // Phase 2: Apply each materialized update row-by-row, maintaining table + secondary indexes.
     let mut rows_affected = 0u64;
-    for (old_rowid, new_rowid, new_payload) in pending {
+    for PendingUpdate {
+        old_rowid,
+        orig_values,
+        new_rowid,
+        new_values,
+        new_payload,
+    } in pending
+    {
         if new_rowid != old_rowid {
-            if lookup_table(store, root, new_rowid)?.is_some() {
+            if let Some(existing_payload) = lookup_table(store, root, new_rowid)? {
                 match stmt.or_action {
                     Some(ConflictAction::Ignore) => continue,
-                    Some(ConflictAction::Replace) => {}
+                    Some(ConflictAction::Replace) => {
+                        if !table.indexes.is_empty() {
+                            let conflict_vals =
+                                decode_table_row(table, new_rowid, &existing_payload)?;
+                            delete_all_index_entries(
+                                store,
+                                freelist,
+                                table,
+                                new_rowid,
+                                &conflict_vals,
+                            )?;
+                        }
+                    }
                     _ => {
                         return Err(SqlError::Constraint(format!(
                             "UNIQUE constraint failed: {}.rowid ({new_rowid})",
@@ -262,9 +409,31 @@ pub fn exec_update<S: BTreePageStoreMut>(
                     }
                 }
             }
+        }
+
+        // Remove old secondary index entries before checking UNIQUE constraints on the new row,
+        // so updating a row to keep its own unique key does not self-conflict.
+        delete_all_index_entries(store, freelist, table, old_rowid, &orig_values)?;
+
+        if enforce_unique_indexes(
+            store,
+            freelist,
+            table,
+            root,
+            new_rowid,
+            &new_values,
+            stmt.or_action,
+        )? {
+            // OR IGNORE: restore old index entries and leave this row unchanged.
+            insert_all_index_entries(store, freelist, table, old_rowid, &orig_values)?;
+            continue;
+        }
+
+        if new_rowid != old_rowid {
             delete_table(store, freelist, root, old_rowid)?;
         }
         insert_table(store, freelist, root, new_rowid, &new_payload)?;
+        insert_all_index_entries(store, freelist, table, new_rowid, &new_values)?;
         rows_affected += 1;
     }
 
@@ -274,7 +443,7 @@ pub fn exec_update<S: BTreePageStoreMut>(
     })
 }
 
-/// Executes a bound `DELETE` statement.
+/// Executes a bound `DELETE` statement with atomic secondary-index maintenance.
 pub fn exec_delete<S: BTreePageStoreMut>(
     store: &mut S,
     freelist: &mut FreelistState,
@@ -285,28 +454,31 @@ pub fn exec_delete<S: BTreePageStoreMut>(
     let root = PageNo::new(table.rootpage)
         .map_err(|e| SqlError::Corrupt(format!("invalid rootpage {}: {e:?}", table.rootpage)))?;
 
-    // Materialize matching rowids first.
+    let resolved_where = stmt
+        .where_clause
+        .as_ref()
+        .map(|e| resolve_subqueries_in_expr(e, store, params))
+        .transpose()?;
+
+    // Materialize matching rows first.
     let raw_rows = scan_table(store, root, KeyBound::Unbounded, KeyBound::Unbounded)?;
-    let mut to_delete = Vec::new();
+    let mut to_delete: Vec<(i64, Vec<Value>)> = Vec::new();
 
     for (rowid, payload) in raw_rows {
-        if let Some(ref pred) = stmt.where_clause {
-            let values = decode_table_row(table, rowid, &payload)?;
-            let ctx = RowContext {
-                rowid: Some(rowid),
-                values: &values,
-                params,
-            };
+        let values = decode_table_row(table, rowid, &payload)?;
+        if let Some(ref pred) = resolved_where {
+            let ctx = RowContext::single(Some(rowid), &values, params);
             let pv = eval_expr(pred, &ctx)?;
             if !TriBool::from_value(&pv).is_true() {
                 continue;
             }
         }
-        to_delete.push(rowid);
+        to_delete.push((rowid, values));
     }
 
     let mut rows_affected = 0u64;
-    for rowid in to_delete {
+    for (rowid, values) in to_delete {
+        delete_all_index_entries(store, freelist, table, rowid, &values)?;
         let outcome = delete_table(store, freelist, root, rowid)?;
         if outcome.deleted {
             rows_affected += 1;
