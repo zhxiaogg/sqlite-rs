@@ -54,6 +54,9 @@ Then run it directly on any SQLite3 `.db` file (and optional sibling `.db-wal`):
 # Encode / decode canonical SQLite3 varints
 ./target/release/vsqlite varint encode 300
 ./target/release/vsqlite varint decode "82 2c"
+
+# Decode a complete SQLite3 record payload (column types & values)
+./target/release/vsqlite record decode "04 01 17 09 2a 68 65 6c 6c 6f"
 ```
 
 ## Documentation

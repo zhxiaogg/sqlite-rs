@@ -1,7 +1,7 @@
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use vsqlite_core::{
-    decode_header, decode_varint, encode_header, encode_varint, wal_checksum, DatabaseHeader,
-    WalChecksumEndian, SQLITE_HEADER_SIZE,
+    decode_header, decode_record, decode_varint, encode_header, encode_record, encode_varint,
+    wal_checksum, DatabaseHeader, RecordValue, WalChecksumEndian, SQLITE_HEADER_SIZE,
 };
 
 const VARINT_SAMPLES: &[(&str, u64)] = &[
@@ -115,11 +115,42 @@ fn bench_wal_checksum_4kib(c: &mut Criterion) {
     group.finish();
 }
 
+fn sample_record() -> Vec<RecordValue> {
+    vec![
+        RecordValue::Null,
+        RecordValue::Integer(42),
+        RecordValue::Integer(1_234_567_890_123),
+        RecordValue::Real(std::f64::consts::PI.to_bits()),
+        RecordValue::Text(b"sqlite-rs verified record".to_vec()),
+        RecordValue::Blob(vec![0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03, 0x04]),
+    ]
+}
+
+fn bench_record_codec(c: &mut Criterion) {
+    let record = sample_record();
+    let encoded = encode_record(&record).expect("valid record");
+
+    c.bench_function("record_encode", |b| {
+        b.iter(|| {
+            let bytes = encode_record(black_box(&record)).expect("encode record");
+            black_box(bytes);
+        });
+    });
+
+    c.bench_function("record_decode", |b| {
+        b.iter(|| {
+            let decoded = decode_record(black_box(&encoded)).expect("decode record");
+            black_box(decoded);
+        });
+    });
+}
+
 criterion_group!(
     codec_benches,
     bench_varint_encode,
     bench_varint_decode,
     bench_header_codec,
     bench_wal_checksum_4kib,
+    bench_record_codec,
 );
 criterion_main!(codec_benches);

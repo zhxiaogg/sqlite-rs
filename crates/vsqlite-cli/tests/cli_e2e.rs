@@ -109,6 +109,7 @@ fn help_and_version_succeed() {
     assert!(stdout.contains("vsqlite page <path.db> <page_no>"));
     assert!(stdout.contains("vsqlite varint encode <u64>"));
     assert!(stdout.contains("vsqlite varint decode <hex>"));
+    assert!(stdout.contains("vsqlite record decode <hex>"));
 
     let ver = vsqlite(&["--version"]);
     assert!(ver.status.success());
@@ -316,6 +317,26 @@ fn checkpoint_full_and_passive_preserve_sqlite3_integrity() {
 }
 
 #[test]
+fn record_decode_prints_types_and_values() {
+    // Header: 0x06 bytes = [0x06, 0x00 (NULL), 0x01 (i8), 0x07 (f64), 0x10 (blob len 2), 0x17 (text len 5)]
+    // Body: [0x2a (42), 0x40 0x09 0x21 0xfb 0x54 0x44 0x2d 0x18 (pi), 0xde 0xad, "hello"]
+    let hex = "06 00 01 07 10 17 2a 40 09 21 fb 54 44 2d 18 de ad 68 65 6c 6c 6f";
+    let out = vsqlite(&["record", "decode", hex]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("columns: 5"));
+    assert!(stdout.contains("[0] NULL"));
+    assert!(stdout.contains("[1] INTEGER 42"));
+    assert!(stdout.contains("[2] REAL 3.141592653589793 (0x400921fb54442d18)"));
+    assert!(stdout.contains("[3] BLOB (2 bytes): de ad"));
+    assert!(stdout.contains("[4] TEXT (5 bytes): \"hello\""));
+}
+
+#[test]
 fn errors_return_nonzero_exit_code() {
     let dir = TempDir::new("errors");
     let missing = dir.path().join("does-not-exist.db");
@@ -342,5 +363,7 @@ fn errors_return_nonzero_exit_code() {
     assert!(!vsqlite(&["varint", "encode", "not-a-number"]).status.success());
     assert!(!vsqlite(&["varint", "decode", "81"]).status.success());
     assert!(!vsqlite(&["varint", "decode", "zz"]).status.success());
+    assert!(!vsqlite(&["record", "decode", "02 0a"]).status.success());
+    assert!(!vsqlite(&["record", "decode", "zz"]).status.success());
     assert!(!vsqlite(&["bogus"]).status.success());
 }

@@ -54,6 +54,8 @@ Captured with `cargo bench -p vsqlite-bench -- --quick`:
 | `header_encode` | `4.914 ns` | — | 100-byte SQLite3 DB header + validation |
 | `wal_checksum_4kib/le` | `1,152.2 ns` (`1.1522 µs`) | `3,390 MiB/s` (`3.3108 GiB/s`) | 4 KiB page, little-endian magic |
 | `wal_checksum_4kib/be` | `1,154.3 ns` (`1.1543 µs`) | `3,384 MiB/s` (`3.3049 GiB/s`) | 4 KiB page, big-endian magic |
+| `record_encode` | `50.894 ns` | — | 6-column record (`NULL`, `i8`, `i48`, `f64`, 25B `TEXT`, 8B `BLOB`) |
+| `record_decode` | `95.059 ns` | — | 6-column record (`NULL`, `i8`, `i48`, `f64`, 25B `TEXT`, 8B `BLOB`) |
 
 ### Phase 1 Storage (`pager_wal_benches`)
 
