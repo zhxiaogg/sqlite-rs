@@ -7,3 +7,4 @@ import Specs.WalCodec
 import Specs.Varint
 import Specs.Header
 import Specs.PagerState
+import Specs.WalLog

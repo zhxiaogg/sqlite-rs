@@ -1,6 +1,7 @@
 use alloc::vec::Vec;
 
 use crate::vfs::DiskFile;
+use crate::wal::WalWriter;
 
 use super::{PageCache, PageNo, PageSlotId, PagerError, TxMode};
 
@@ -135,6 +136,53 @@ impl<F: DiskFile> Pager<F> {
     /// Releases one pin. Slots remain cached after their last pin is released.
     pub fn unpin(&mut self, id: PageSlotId) -> Result<(), PagerError> {
         self.cache.unpin(id)
+    }
+
+    /// Flushes all dirty pages in deterministic page-number order to `wal`, issues a
+    /// durability `sync()` barrier, clears dirty flags, and transitions `Write -> Idle`.
+    ///
+    /// If any WAL write or `sync()` fails, the pager remains in `TxMode::Write` with
+    /// all dirty slots and the rollback snapshot intact so the caller may retry or
+    /// call [`Pager::rollback`].
+    pub fn commit<W: DiskFile>(&mut self, wal: &mut WalWriter<W>) -> Result<(), PagerError> {
+        if self.mode != TxMode::Write {
+            return Err(if self.mode == TxMode::Read {
+                PagerError::ReadOnlyTransaction
+            } else {
+                PagerError::NoTransaction
+            });
+        }
+        if wal.page_size() != self.page_size {
+            return Err(PagerError::InvalidPageSize);
+        }
+
+        let dirty = self.cache.dirty_pages();
+        if !dirty.is_empty() {
+            let page_size_u64 =
+                u64::try_from(self.page_size).map_err(|_| PagerError::AddressOverflow)?;
+            let file_bytes = self.file.file_size()?;
+            let file_pages =
+                u32::try_from(file_bytes / page_size_u64).map_err(|_| PagerError::AddressOverflow)?;
+            let mut db_size = if file_pages > wal.last_db_size() {
+                file_pages
+            } else {
+                wal.last_db_size()
+            };
+            let mut i = 0usize;
+            while i < dirty.len() {
+                let page_no = dirty[i].0.get();
+                if page_no > db_size {
+                    db_size = page_no;
+                }
+                i += 1;
+            }
+            wal.commit_frames(&dirty, db_size)?;
+        }
+
+        self.cache.clear_dirty();
+        self.snapshot = None;
+        self.mode = TxMode::Idle;
+        Ok(())
     }
 
     /// Restores the exact cache captured by `begin_write`, discarding every

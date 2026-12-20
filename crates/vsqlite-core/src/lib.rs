@@ -48,6 +48,9 @@ pub enum Error {
     Io(vfs::IoError),
 }
 
+pub mod wal;
+pub use wal::{decode_committed_prefix, WalFrame, WalWriter};
+
 /// Checks whether a 16-byte prefix matches the SQLite3 file format magic header.
 pub fn has_sqlite_magic(input: &[u8]) -> Result<bool, Error> {
     if input.len() < SQLITE_HEADER_MAGIC.len() {

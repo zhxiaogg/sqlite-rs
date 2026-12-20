@@ -8,3 +8,4 @@ import Proofs.Generated.VsqliteCore
 import Proofs.Varint
 import Proofs.Header
 import Proofs.PagerCache
+import Proofs.WalCommit
