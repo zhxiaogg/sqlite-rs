@@ -170,6 +170,15 @@ impl VecPageStore {
     pub fn pages(&self) -> &[Vec<u8>] {
         &self.pages
     }
+
+    /// Appends a new zero-initialized page of `usable_size` bytes and returns its 1-based [`PageNo`].
+    pub fn push_zero_page(&mut self) -> Result<PageNo, Error> {
+        let cur = u32::try_from(self.pages.len()).map_err(|_| Error::Corrupt)?;
+        let next = cur.checked_add(1).ok_or(Error::Corrupt)?;
+        let page_no = PageNo::new(next).map_err(|_| Error::Corrupt)?;
+        self.pages.push(vec![0u8; self.usable_size]);
+        Ok(page_no)
+    }
 }
 
 impl OverflowPageReader for VecPageStore {

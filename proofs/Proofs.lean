@@ -19,4 +19,8 @@ import Proofs.BTree.PageDefrag
 import Proofs.BTree.PageAlloc
 import Proofs.BTree.OverflowValidate
 import Proofs.BTree.OverflowBuild
+import Proofs.BTree.Ownership
+import Proofs.BTree.FreeListValidate
+import Proofs.BTree.FreeListCodec
+import Proofs.BTree.FreeListAlloc
 import Proofs.Record
