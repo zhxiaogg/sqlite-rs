@@ -55,6 +55,14 @@ pub use wal::{
     WalRecovery, WalWriter,
 };
 
+pub mod btree;
+pub use btree::{
+    alloc_cell, decode_page, defrag, encode_interior_index_cell, encode_interior_table_cell,
+    encode_leaf_index_cell, encode_leaf_table_cell, encode_page, inline_payload_len,
+    is_valid_cell_bytes, parse_cell, AllocError, CellSlot, Freeblock, PageConfig, PageKind,
+    ParsedCell, SlottedPage,
+};
+
 /// Checks whether a 16-byte prefix matches the SQLite3 file format magic header.
 pub fn has_sqlite_magic(input: &[u8]) -> Result<bool, Error> {
     if input.len() < SQLITE_HEADER_MAGIC.len() {
