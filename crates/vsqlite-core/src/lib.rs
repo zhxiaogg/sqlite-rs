@@ -61,13 +61,18 @@ pub use wal::{
 
 pub mod btree;
 pub use btree::{
-    alloc_cell, build_overflow, decode_page, default_overflow_fuel, defrag,
-    encode_interior_index_cell, encode_interior_table_cell, encode_leaf_index_cell,
-    encode_leaf_table_cell, encode_page, inline_payload_len, is_valid_cell_bytes,
-    materialize_overflow, overflow_page_capacity, overflow_pages_needed, parse_cell,
-    read_cell_payload, split_cell_payload, validate_overflow, AllocError, CellSlot, Freeblock,
-    OverflowPageReader, OverflowPageWriter, PageConfig, PageKind, PageSliceStore, ParsedCell,
-    SlottedPage, ValidatedOverflowChain, VecPageStore, OVERFLOW_HEADER_SIZE,
+    alloc_cell, alloc_page, build_overflow, checked_next_page_id, decode_page, decode_trunk_page,
+    default_freelist_fuel, default_overflow_fuel, defrag, encode_interior_index_cell,
+    encode_interior_table_cell, encode_leaf_index_cell, encode_leaf_table_cell, encode_page,
+    encode_trunk_page, free_page, freelist_max_leaves, inline_payload_len, is_in_range,
+    is_valid_cell_bytes, materialize_overflow, overflow_page_capacity, overflow_pages_needed,
+    page_byte_offset, page_count_from_bytes, page_id, parse_cell, read_cell_payload,
+    split_cell_payload, usable_page_size, validate_freelist, validate_overflow, AllocError,
+    AllocOutcome, AllocSource, CellSlot, FreeOutcome, Freeblock, FreelistPageReader,
+    FreelistPageStore, FreelistState, FreelistTrunk, OverflowPageReader, OverflowPageWriter,
+    PageConfig, PageId, PageKind, PageOwnership, PageOwnershipMap, PageSliceStore, PagerPageStore,
+    ParsedCell, SlottedPage, ValidatedFreelist, ValidatedOverflowChain, VecPageStore,
+    FREELIST_ENTRY_SIZE, FREELIST_TRUNK_HEADER_SIZE, OVERFLOW_HEADER_SIZE,
 };
 
 /// Checks whether a 16-byte prefix matches the SQLite3 file format magic header.
