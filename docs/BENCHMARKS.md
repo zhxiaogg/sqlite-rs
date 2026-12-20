@@ -15,6 +15,7 @@ cargo bench -p vsqlite-bench
 cargo bench -p vsqlite-bench --bench codec_benches
 cargo bench -p vsqlite-bench --bench pager_wal_benches
 cargo bench -p vsqlite-bench --bench btree_benches
+cargo bench -p vsqlite-bench --bench sql_benches
 ```
 
 `cargo test --workspace` compiles cleanly without executing Criterion benchmarks.
@@ -168,6 +169,28 @@ Compared against the existing host C `sqlite3 3.51.0` prepared-statement medians
 | Mixed insert/delete/lookup 500 | `0.15799 ms` (`157.99 µs`) | `0.1280 ms` | `1.23×` | **PASS** — meets `≤ 1.5×` guardrail |
 
 All 7 matched 4 KiB workloads now satisfy the **≤ 1.5× guardrail** (and 4 of 7 satisfy the **≤ 1.2× stretch goal**, running faster than the C `sqlite3 3.51.0` prepared-statement harness). Note that `vsqlite` measures the raw B-tree storage layer without SQL/VDBE dispatch overhead, whereas the C harness uses prepared statements (`sqlite3_bind_*` + `sqlite3_step` + `sqlite3_reset`).
+
+### Phase 3.4 SQL-Layer Benchmarks (`sql_benches`) vs. Host C sqlite3 3.51.0
+
+Captured on the Phase 3.4 worktree (`sqlite-rs-issue-31`) with `cargo bench -p vsqlite-bench --bench sql_benches -- --quick` over an in-memory 4 KiB `Connection::open_in_memory()` (`SharedSimDisk`, default `DEFAULT_PAGE_SIZE = 4096`), compared against host C `sqlite3 3.51.0` (`cc -O2 -lsqlite3`, `:memory:`, `PRAGMA page_size = 4096; PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY;`, median of 31 samples):
+
+- **Schema:** `CREATE TABLE bench (id INTEGER PRIMARY KEY, score INTEGER NOT NULL, grp INTEGER NOT NULL, payload TEXT NOT NULL)` with `CREATE INDEX idx_score ON bench(score)` for the three read workloads (table-only for `sql_bulk_insert_500`).
+- **Deterministic data:** `id` in `1..=1000`, `score = ((id * 37) % 1000) + 1` (bijection onto `1..=1000`), `grp = id % 10`, `payload = "row-NNNN-payload-data-0123456789abcdef"` (38 bytes).
+
+| Benchmark / Workload (4 KiB pages) | `vsqlite-sql` Median | Criterion CI | C `sqlite3 3.51.0` Median | Ratio (`vsqlite-sql / C`) | Notes |
+| :--- | ---: | :--- | ---: | ---: | :--- |
+| `sql_point_select` | `1.3162 µs` | `[1.3133, 1.3170] µs` | `0.4650 µs` (`465.0 ns`) | `2.83×` | Prepared `SELECT id, payload FROM bench WHERE id = 543` |
+| `sql_indexed_range_select_64` | `25.900 µs` | `[25.525, 25.994] µs` | `2.7480 µs` (`2,748.0 ns`) | `9.43×` | Prepared `SELECT id, score FROM bench WHERE score >= 400 AND score < 464` (64 rows via `idx_score`) |
+| `sql_full_scan_agg_1000/mini_batch` | `129.60 µs` | `[129.26, 130.93] µs` | `15.000 µs` | `8.64×` | `conn.query("SELECT COUNT(*), SUM(score) FROM bench")` (default mini-batch pipeline) |
+| `sql_full_scan_agg_1000/row_by_row` | `144.56 µs` | `[144.35, 145.40] µs` | `15.000 µs` | `9.64×` | `conn.query_row_by_row("SELECT COUNT(*), SUM(score) FROM bench")` |
+| `sql_bulk_insert_500` | `7.4741 ms` | `[7.4439, 7.5951] ms` | `0.1010 ms` (`101.00 µs`) | `74.00×` | 500 prepared `INSERT`s inside a single `BEGIN ... COMMIT` (`iter_batched` fresh DB) |
+
+**Mini-batch vs. row-by-row (`sql_full_scan_agg_1000`):**
+- `mini_batch` (`129.60 µs`) is **`1.12×` faster** (`10.3%` lower latency, saving `14.96 µs` per 1,000-row scan+aggregate) than `row_by_row` (`144.56 µs`).
+
+**Observations:**
+- Compared to the raw zero-copy B-tree layer (`btree_benches` in Phase 2.7), the SQL layer adds per-execute binding/planning, `Vec<Vec<Value>>` result materialization, and (for `conn.query` / `conn.query_row_by_row`) SQL lexing/parsing overhead.
+- `sql_bulk_insert_500` is dominated by per-statement `StmtSavepoint` snapshots (`dirty_log` page clones, `Catalog`, `DatabaseHeader`, and `FreelistState` cloned on every `INSERT`), `TrackingPageStore` copying every modified 4 KiB page, and WAL-backed `SharedSimDisk` commit/sync overhead.
 
 ## Guardrail Notes
 

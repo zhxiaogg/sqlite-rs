@@ -113,6 +113,8 @@ pub struct CreateViewStmt {
     pub name: String,
     pub columns: Vec<String>,
     pub query: SelectStmt,
+    /// Original `CREATE VIEW ...` SQL text captured by the parser for persistence in `sqlite_schema`.
+    pub raw_sql: String,
 }
 
 /// `DROP VIEW [IF EXISTS] name`.
@@ -149,7 +151,23 @@ pub enum InsertSource {
     DefaultValues,
 }
 
-/// `SELECT [DISTINCT] cols [FROM ...] [JOIN ...] [WHERE ...] [GROUP BY ...] [HAVING ...] [ORDER BY ...] [LIMIT ...] [OFFSET ...]`.
+/// Compound set operator combining two `SELECT` queries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompoundOp {
+    Union,
+    UnionAll,
+    Intersect,
+    Except,
+}
+
+/// A trailing compound branch (`UNION [ALL] | INTERSECT | EXCEPT SELECT ...`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompoundSelect {
+    pub op: CompoundOp,
+    pub select: Box<SelectStmt>,
+}
+
+/// `SELECT [DISTINCT] cols [FROM ...] [JOIN ...] [WHERE ...] [GROUP BY ...] [HAVING ...] [UNION ...] [ORDER BY ...] [LIMIT ...] [OFFSET ...]`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SelectStmt {
     pub distinct: bool,
@@ -159,6 +177,7 @@ pub struct SelectStmt {
     pub where_clause: Option<Expr>,
     pub group_by: Vec<Expr>,
     pub having: Option<Expr>,
+    pub compound: Vec<CompoundSelect>,
     pub order_by: Vec<OrderByItem>,
     pub limit: Option<Expr>,
     pub offset: Option<Expr>,
@@ -331,6 +350,11 @@ pub enum Expr {
         expr: Box<Expr>,
         pattern: Box<Expr>,
         escape: Option<Box<Expr>>,
+        negated: bool,
+    },
+    Glob {
+        expr: Box<Expr>,
+        pattern: Box<Expr>,
         negated: bool,
     },
     Case {

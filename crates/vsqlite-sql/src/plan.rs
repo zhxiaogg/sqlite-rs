@@ -4,9 +4,9 @@
 //! `BookmarkLookup`), join planning (`HashJoin` for equi-joins, `NestedLoopJoin` fallback),
 //! derived-table subqueries, and `EXPLAIN QUERY PLAN` formatting.
 
-use crate::ast::{BinaryOp, JoinKind};
+use crate::ast::{BinaryOp, CompoundOp, JoinKind};
 use crate::binder::{
-    BoundExpr, BoundIndex, BoundOrderBy, BoundProjection, BoundSelect, BoundTable,
+    BoundAggregate, BoundExpr, BoundIndex, BoundOrderBy, BoundProjection, BoundSelect, BoundTable,
     BoundTableSource, ColumnTarget,
 };
 use crate::value::Value;
@@ -78,6 +78,22 @@ pub enum QueryPlan {
         input: Box<QueryPlan>,
         predicate: BoundExpr,
     },
+    /// Ungrouped scalar aggregate (`group_by` is empty); always emits 1 row even on empty input.
+    StreamAggregate {
+        input: Box<QueryPlan>,
+        aggregate: BoundAggregate,
+    },
+    /// Hash-based grouped aggregate (`GROUP BY`); emits 0 rows on empty input.
+    HashAggregate {
+        input: Box<QueryPlan>,
+        aggregate: BoundAggregate,
+    },
+    /// Compound set operation (`UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`).
+    Compound {
+        left: Box<QueryPlan>,
+        op: CompoundOp,
+        right: Box<QueryPlan>,
+    },
     /// Materializes and sorts rows according to `order_by` keys.
     Sort {
         input: Box<QueryPlan>,
@@ -102,6 +118,41 @@ pub enum QueryPlan {
 /// selection (`RowidLookup` > `IndexRangeScan`+`BookmarkLookup` > `TableScan`)
 /// and equi-join detection (`HashJoin` > `NestedLoopJoin`).
 pub fn plan_select(select: &BoundSelect) -> QueryPlan {
+    if !select.compound.is_empty() {
+        let mut left_core = select.clone();
+        left_core.compound.clear();
+        left_core.order_by.clear();
+        left_core.limit = None;
+        left_core.offset = None;
+        let mut plan = plan_select_single(&left_core);
+        for branch in &select.compound {
+            let right_plan = plan_select(&branch.select);
+            plan = QueryPlan::Compound {
+                left: Box::new(plan),
+                op: branch.op,
+                right: Box::new(right_plan),
+            };
+        }
+        if !select.order_by.is_empty() {
+            plan = QueryPlan::Sort {
+                input: Box::new(plan),
+                order_by: select.order_by.clone(),
+            };
+        }
+        if select.limit.is_some() || select.offset.is_some() {
+            plan = QueryPlan::Limit {
+                input: Box::new(plan),
+                limit: select.limit.clone(),
+                offset: select.offset.clone(),
+            };
+        }
+        return plan;
+    }
+
+    plan_select_single(select)
+}
+
+fn plan_select_single(select: &BoundSelect) -> QueryPlan {
     let mut remaining_filter = select.where_clause.clone();
 
     let mut plan = match &select.from {
@@ -158,6 +209,27 @@ pub fn plan_select(select: &BoundSelect) -> QueryPlan {
         plan = QueryPlan::Filter {
             input: Box::new(plan),
             predicate,
+        };
+    }
+
+    if let Some(ref agg) = select.aggregate {
+        if agg.group_by.is_empty() {
+            plan = QueryPlan::StreamAggregate {
+                input: Box::new(plan),
+                aggregate: agg.clone(),
+            };
+        } else {
+            plan = QueryPlan::HashAggregate {
+                input: Box::new(plan),
+                aggregate: agg.clone(),
+            };
+        }
+    }
+
+    if let Some(ref having) = select.having {
+        plan = QueryPlan::Filter {
+            input: Box::new(plan),
+            predicate: having.clone(),
         };
     }
 
@@ -336,6 +408,7 @@ fn visit_targets<F: FnMut(&ColumnTarget) -> bool>(expr: &BoundExpr, f: &mut F) -
                 && visit_targets(pattern, f)
                 && escape.as_deref().is_none_or(|e| visit_targets(e, f))
         }
+        BoundExpr::Glob { expr, pattern, .. } => visit_targets(expr, f) && visit_targets(pattern, f),
         BoundExpr::Case {
             operand,
             when_clauses,
@@ -429,6 +502,15 @@ fn shift_expr_slots(
                 .map(|e| Box::new(shift_expr_slots(e, slot_shift, table_shift))),
             negated: *negated,
         },
+        BoundExpr::Glob {
+            expr,
+            pattern,
+            negated,
+        } => BoundExpr::Glob {
+            expr: Box::new(shift_expr_slots(expr, slot_shift, table_shift)),
+            pattern: Box::new(shift_expr_slots(pattern, slot_shift, table_shift)),
+            negated: *negated,
+        },
         BoundExpr::Case {
             operand,
             when_clauses,
@@ -463,6 +545,7 @@ fn shift_expr_slots(
             name,
             args,
             is_wildcard,
+            distinct,
         } => BoundExpr::FunctionCall {
             name: name.clone(),
             args: args
@@ -470,6 +553,7 @@ fn shift_expr_slots(
                 .map(|e| shift_expr_slots(e, slot_shift, table_shift))
                 .collect(),
             is_wildcard: *is_wildcard,
+            distinct: *distinct,
         },
     }
 }
@@ -779,6 +863,9 @@ fn expr_references_column(expr: &BoundExpr) -> bool {
                 || expr_references_column(pattern)
                 || escape.as_deref().is_some_and(expr_references_column)
         }
+        BoundExpr::Glob { expr, pattern, .. } => {
+            expr_references_column(expr) || expr_references_column(pattern)
+        }
         BoundExpr::Case {
             operand,
             when_clauses,
@@ -930,6 +1017,31 @@ fn collect_explain_rows(
         | QueryPlan::Project { input, .. }
         | QueryPlan::Limit { input, .. } => {
             collect_explain_rows(input, parent, next_id, rows);
+        }
+        QueryPlan::StreamAggregate { input, .. } => {
+            collect_explain_rows(input, parent, next_id, rows);
+            let id = *next_id;
+            *next_id += 1;
+            push_explain(rows, id, parent, "STREAM AGGREGATE".into());
+        }
+        QueryPlan::HashAggregate { input, .. } => {
+            collect_explain_rows(input, parent, next_id, rows);
+            let id = *next_id;
+            *next_id += 1;
+            push_explain(rows, id, parent, "USE TEMP B-TREE FOR GROUP BY".into());
+        }
+        QueryPlan::Compound { left, op, right } => {
+            let id = *next_id;
+            *next_id += 1;
+            let label = match op {
+                CompoundOp::Union => "COMPOUND QUERY (UNION)",
+                CompoundOp::UnionAll => "COMPOUND QUERY (UNION ALL)",
+                CompoundOp::Intersect => "COMPOUND QUERY (INTERSECT)",
+                CompoundOp::Except => "COMPOUND QUERY (EXCEPT)",
+            };
+            push_explain(rows, id, parent, label.into());
+            collect_explain_rows(left, id, next_id, rows);
+            collect_explain_rows(right, id, next_id, rows);
         }
         QueryPlan::Sort { input, .. } => {
             collect_explain_rows(input, parent, next_id, rows);

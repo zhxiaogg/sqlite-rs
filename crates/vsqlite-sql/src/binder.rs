@@ -5,12 +5,15 @@
 use std::collections::HashSet;
 
 use crate::ast::{
-    BeginStmt, BinaryOp, ColumnConstraint, ConflictAction, CreateIndexStmt, CreateTableStmt,
-    DeleteStmt, DropIndexStmt, DropTableStmt, Expr, FunctionArgs, InsertSource, InsertStmt,
-    JoinClause, JoinConstraint, JoinKind, NullsOrder, OrderByItem, PragmaStmt, SelectItem,
-    SelectStmt, SortOrder, Statement, TableRef, UnaryOp, UpdateStmt,
+    BeginStmt, BinaryOp, ColumnConstraint, CompoundOp, ConflictAction, CreateIndexStmt,
+    CreateTableStmt, CreateViewStmt, DeleteStmt, DropIndexStmt, DropTableStmt, DropViewStmt, Expr,
+    FunctionArgs, InsertSource, InsertStmt, JoinClause, JoinConstraint, JoinKind, NullsOrder,
+    OrderByItem, PragmaStmt, SelectItem, SelectStmt, SortOrder, Statement, TableRef, UnaryOp,
+    UpdateStmt,
 };
-use crate::catalog::{Catalog, IndexSchema, SchemaColumn, SchemaObjectKind, TableSchema};
+use crate::catalog::{
+    Catalog, IndexSchema, SchemaColumn, SchemaObjectKind, TableSchema, ViewSchema,
+};
 use crate::value::{Affinity, Value};
 use crate::SqlError;
 
@@ -72,6 +75,11 @@ pub enum BoundExpr {
         escape: Option<Box<BoundExpr>>,
         negated: bool,
     },
+    Glob {
+        expr: Box<BoundExpr>,
+        pattern: Box<BoundExpr>,
+        negated: bool,
+    },
     Case {
         operand: Option<Box<BoundExpr>>,
         when_clauses: Vec<(BoundExpr, BoundExpr)>,
@@ -86,6 +94,7 @@ pub enum BoundExpr {
         name: String,
         args: Vec<BoundExpr>,
         is_wildcard: bool,
+        distinct: bool,
     },
 }
 
@@ -229,6 +238,43 @@ pub struct BoundOrderBy {
     pub nulls: Option<NullsOrder>,
 }
 
+/// Supported SQLite3 aggregate functions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AggFunc {
+    CountStar,
+    Count,
+    Sum,
+    Total,
+    Avg,
+    Min,
+    Max,
+    GroupConcat,
+}
+
+/// A single bound aggregate call extracted from `SELECT` / `HAVING` / `ORDER BY`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoundAggCall {
+    pub func: AggFunc,
+    pub arg: Option<BoundExpr>,
+    pub separator: Option<BoundExpr>,
+    pub distinct: bool,
+}
+
+/// Aggregate specification for `StreamAggregate` (empty `group_by`) or `HashAggregate`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoundAggregate {
+    pub group_by: Vec<BoundExpr>,
+    pub aggregates: Vec<BoundAggCall>,
+    pub input_col_count: usize,
+}
+
+/// A bound compound query branch (`UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoundCompoundBranch {
+    pub op: CompoundOp,
+    pub select: Box<BoundSelect>,
+}
+
 /// Bound `SELECT` statement.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BoundSelect {
@@ -236,6 +282,9 @@ pub struct BoundSelect {
     pub from: Option<BoundFrom>,
     pub projections: Vec<BoundProjection>,
     pub where_clause: Option<BoundExpr>,
+    pub aggregate: Option<BoundAggregate>,
+    pub having: Option<BoundExpr>,
+    pub compound: Vec<BoundCompoundBranch>,
     pub order_by: Vec<BoundOrderBy>,
     pub limit: Option<BoundExpr>,
     pub offset: Option<BoundExpr>,
@@ -328,6 +377,22 @@ pub struct BoundDropIndex {
     pub schema_rowid: Option<i64>,
 }
 
+/// Bound `CREATE VIEW [IF NOT EXISTS]` statement.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoundCreateView {
+    pub stmt: CreateViewStmt,
+    pub already_exists: bool,
+}
+
+/// Bound `DROP VIEW [IF EXISTS]` statement.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoundDropView {
+    pub name: String,
+    pub if_exists: bool,
+    pub existing: Option<ViewSchema>,
+    pub schema_rowid: Option<i64>,
+}
+
 /// Top-level bound statement ready for planning/execution.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BoundStatement {
@@ -340,6 +405,8 @@ pub enum BoundStatement {
     DropTable(BoundDropTable),
     CreateIndex(BoundCreateIndex),
     DropIndex(BoundDropIndex),
+    CreateView(BoundCreateView),
+    DropView(BoundDropView),
     Begin(BeginStmt),
     Commit,
     Rollback,
@@ -593,15 +660,12 @@ pub fn bind_statement(
         Statement::DropTable(d) => BoundStatement::DropTable(bind_drop_table(d, catalog)?),
         Statement::CreateIndex(c) => BoundStatement::CreateIndex(bind_create_index(c, catalog)?),
         Statement::DropIndex(d) => BoundStatement::DropIndex(bind_drop_index(d, catalog)?),
+        Statement::CreateView(c) => BoundStatement::CreateView(bind_create_view(c, catalog)?),
+        Statement::DropView(d) => BoundStatement::DropView(bind_drop_view(d, catalog)?),
         Statement::Begin(b) => BoundStatement::Begin(*b),
         Statement::Commit => BoundStatement::Commit,
         Statement::Rollback => BoundStatement::Rollback,
         Statement::Pragma(p) => BoundStatement::Pragma(p.clone()),
-        other => {
-            return Err(SqlError::Exec(format!(
-                "statement type not yet supported: {other:?}"
-            )));
-        }
     };
     Ok((bound, params.max_index))
 }
@@ -795,14 +859,60 @@ fn bind_table_ref(
     tref: &TableRef,
     catalog: &Catalog,
     params: &mut ParamBinder,
+    view_stack: &mut Vec<String>,
 ) -> Result<(BoundTableSource, bool), SqlError> {
     match tref {
         TableRef::Table { name, alias } => {
-            let tbl = resolve_bound_table(name, alias.as_deref(), catalog)?;
-            Ok((BoundTableSource::Table(tbl), alias.is_some()))
+            if name.eq_ignore_ascii_case("sqlite_schema")
+                || name.eq_ignore_ascii_case("sqlite_master")
+                || catalog.table(name).is_some()
+            {
+                let tbl = resolve_bound_table(name, alias.as_deref(), catalog)?;
+                return Ok((BoundTableSource::Table(tbl), alias.is_some()));
+            }
+            if let Some(view) = catalog.view(name) {
+                let lower = view.name.to_ascii_lowercase();
+                if view_stack.contains(&lower) {
+                    return Err(SqlError::Bind(format!(
+                        "view {} is circularly defined",
+                        view.name
+                    )));
+                }
+                view_stack.push(lower);
+                let bound_res = bind_select_with_views(&view.ddl.query, catalog, params, view_stack);
+                view_stack.pop();
+                let mut bound = bound_res?;
+
+                let columns = if view.ddl.columns.is_empty() {
+                    bound.projections.iter().map(|p| p.name.clone()).collect()
+                } else {
+                    if view.ddl.columns.len() != bound.projections.len() {
+                        return Err(SqlError::Bind(format!(
+                            "view {} has {} column names but query returns {} columns",
+                            view.name,
+                            view.ddl.columns.len(),
+                            bound.projections.len()
+                        )));
+                    }
+                    for (proj, col_name) in bound.projections.iter_mut().zip(&view.ddl.columns) {
+                        proj.name = col_name.clone();
+                    }
+                    view.ddl.columns.clone()
+                };
+                let effective_alias = alias.clone().unwrap_or_else(|| view.name.clone());
+                return Ok((
+                    BoundTableSource::Subquery {
+                        query: Box::new(bound),
+                        alias: effective_alias,
+                        columns,
+                    },
+                    true,
+                ));
+            }
+            Err(SqlError::Bind(format!("no such table: {name}")))
         }
         TableRef::Subquery { query, alias } => {
-            let bound = bind_select(query, catalog, params)?;
+            let bound = bind_select_with_views(query, catalog, params, view_stack)?;
             let columns = bound.projections.iter().map(|p| p.name.clone()).collect();
             let effective_alias = alias.clone().unwrap_or_else(|| "__subquery__".into());
             Ok((
@@ -822,12 +932,139 @@ fn bind_select(
     catalog: &Catalog,
     params: &mut ParamBinder,
 ) -> Result<BoundSelect, SqlError> {
-    if !stmt.group_by.is_empty() || stmt.having.is_some() {
-        return Err(SqlError::Exec(
-            "GROUP BY / HAVING clauses are not yet supported".into(),
-        ));
+    let mut view_stack = Vec::new();
+    bind_select_with_views(stmt, catalog, params, &mut view_stack)
+}
+
+fn bind_select_with_views(
+    stmt: &SelectStmt,
+    catalog: &Catalog,
+    params: &mut ParamBinder,
+    view_stack: &mut Vec<String>,
+) -> Result<BoundSelect, SqlError> {
+    if stmt.compound.is_empty() {
+        return bind_select_single(stmt, catalog, params, view_stack);
     }
 
+    // Compound query (`UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`).
+    // Bind left core without outer ORDER BY / LIMIT / OFFSET.
+    let left_core_ast = SelectStmt {
+        distinct: stmt.distinct,
+        columns: stmt.columns.clone(),
+        from: stmt.from.clone(),
+        joins: stmt.joins.clone(),
+        where_clause: stmt.where_clause.clone(),
+        group_by: stmt.group_by.clone(),
+        having: stmt.having.clone(),
+        compound: Vec::new(),
+        order_by: Vec::new(),
+        limit: None,
+        offset: None,
+    };
+    let mut left_bound = bind_select_single(&left_core_ast, catalog, params, view_stack)?;
+    let expected_cols = left_bound.projections.len();
+
+    let mut compound_branches = Vec::with_capacity(stmt.compound.len());
+    for branch in &stmt.compound {
+        let right_bound = bind_select_single(&branch.select, catalog, params, view_stack)?;
+        if right_bound.projections.len() != expected_cols {
+            return Err(SqlError::Bind(format!(
+                "SELECTs to the left and right of compound operator do not have the same number of result columns ({expected_cols} vs {})",
+                right_bound.projections.len()
+            )));
+        }
+        compound_branches.push(BoundCompoundBranch {
+            op: branch.op,
+            select: Box::new(right_bound),
+        });
+    }
+
+    // Outer ORDER BY on compound query resolves against output column ordinals or left-branch names.
+    let mut order_by = Vec::with_capacity(stmt.order_by.len());
+    for item in &stmt.order_by {
+        let bound_expr = bind_compound_order_by(item, &left_bound.projections, catalog, params, view_stack)?;
+        order_by.push(BoundOrderBy {
+            expr: bound_expr,
+            order: item.order.unwrap_or(SortOrder::Asc),
+            nulls: item.nulls,
+        });
+    }
+
+    let empty_scope = BindScope::default();
+    let limit = stmt
+        .limit
+        .as_ref()
+        .map(|e| bind_expr_in_scope_views(e, &empty_scope, catalog, params, view_stack))
+        .transpose()?;
+    let offset = stmt
+        .offset
+        .as_ref()
+        .map(|e| bind_expr_in_scope_views(e, &empty_scope, catalog, params, view_stack))
+        .transpose()?;
+
+    left_bound.compound = compound_branches;
+    left_bound.order_by = order_by;
+    left_bound.limit = limit;
+    left_bound.offset = offset;
+    Ok(left_bound)
+}
+
+fn bind_compound_order_by(
+    item: &OrderByItem,
+    projections: &[BoundProjection],
+    catalog: &Catalog,
+    params: &mut ParamBinder,
+    view_stack: &mut Vec<String>,
+) -> Result<BoundExpr, SqlError> {
+    if let Expr::Literal(Value::Integer(ord)) = &item.expr {
+        let idx = usize::try_from(*ord).ok().and_then(|n| n.checked_sub(1));
+        if let Some(i) = idx {
+            if i < projections.len() {
+                return Ok(BoundExpr::Column(ColumnTarget::Slot(i)));
+            }
+        }
+        return Err(SqlError::Bind(format!(
+            "ORDER BY term out of range: {ord} (must be between 1 and {})",
+            projections.len()
+        )));
+    }
+    if let Expr::ColumnRef {
+        table: None,
+        column,
+    } = &item.expr
+    {
+        for (idx, proj) in projections.iter().enumerate() {
+            if proj.name.eq_ignore_ascii_case(column) {
+                return Ok(BoundExpr::Column(ColumnTarget::Slot(idx)));
+            }
+        }
+    }
+    // Build a synthetic scope over the compound output columns.
+    let mut out_scope = BindScope {
+        total_slots: projections.len(),
+        ..Default::default()
+    };
+    out_scope.sources.push(ScopeSource {
+        table_name: String::new(),
+        alias: String::new(),
+        has_explicit_alias: false,
+        slot_offset: 0,
+        columns: projections
+            .iter()
+            .map(|p| (p.name.clone(), false))
+            .collect(),
+        source_idx: 0,
+        has_rowid: false,
+    });
+    bind_expr_in_scope_views(&item.expr, &out_scope, catalog, params, view_stack)
+}
+
+fn bind_select_single(
+    stmt: &SelectStmt,
+    catalog: &Catalog,
+    params: &mut ParamBinder,
+    view_stack: &mut Vec<String>,
+) -> Result<BoundSelect, SqlError> {
     let mut scope = BindScope::default();
     let from = match &stmt.from {
         None => {
@@ -837,12 +1074,13 @@ fn bind_select(
             None
         }
         Some(base_ref) => {
-            let (base_src, base_explicit) = bind_table_ref(base_ref, catalog, params)?;
+            let (base_src, base_explicit) =
+                bind_table_ref(base_ref, catalog, params, view_stack)?;
             scope.push_source(&base_src, base_explicit);
 
             let mut bound_joins = Vec::with_capacity(stmt.joins.len());
             for jc in &stmt.joins {
-                bound_joins.push(bind_join_clause(jc, &mut scope, catalog, params)?);
+                bound_joins.push(bind_join_clause(jc, &mut scope, catalog, params, view_stack)?);
             }
             Some(BoundFrom {
                 base: base_src,
@@ -864,7 +1102,7 @@ fn bind_select(
                 scope.expand_qualified_wildcard(qualifier, &mut projections)?;
             }
             SelectItem::Expr { expr, alias } => {
-                let bound = bind_expr_in_scope(expr, &scope, catalog, params)?;
+                let bound = bind_expr_in_scope_views(expr, &scope, catalog, params, view_stack)?;
                 let name = alias.clone().unwrap_or_else(|| default_expr_name(expr));
                 projections.push(BoundProjection { name, expr: bound });
             }
@@ -878,12 +1116,20 @@ fn bind_select(
     let where_clause = stmt
         .where_clause
         .as_ref()
-        .map(|e| bind_expr_in_scope(e, &scope, catalog, params))
+        .map(|e| bind_expr_in_scope_views(e, &scope, catalog, params, view_stack))
         .transpose()?;
+    if let Some(ref wc) = where_clause {
+        if expr_contains_aggregate(wc) {
+            return Err(SqlError::Bind(
+                "misuse of aggregate function in WHERE clause".into(),
+            ));
+        }
+    }
 
     let mut order_by = Vec::with_capacity(stmt.order_by.len());
     for item in &stmt.order_by {
-        let bound_expr = bind_order_by_expr(item, &scope, &projections, catalog, params)?;
+        let bound_expr =
+            bind_order_by_expr(item, &scope, &projections, catalog, params, view_stack)?;
         order_by.push(BoundOrderBy {
             expr: bound_expr,
             order: item.order.unwrap_or(SortOrder::Asc),
@@ -891,16 +1137,107 @@ fn bind_select(
         });
     }
 
+    let is_agg = !stmt.group_by.is_empty()
+        || stmt.having.is_some()
+        || projections.iter().any(|p| expr_contains_aggregate(&p.expr))
+        || order_by.iter().any(|o| expr_contains_aggregate(&o.expr));
+
+    let (aggregate, having) = if is_agg {
+        let mut group_by = Vec::with_capacity(stmt.group_by.len());
+        for gb_expr in &stmt.group_by {
+            let bound_gb = if let Expr::Literal(Value::Integer(ord)) = gb_expr {
+                let idx = usize::try_from(*ord).ok().and_then(|n| n.checked_sub(1));
+                if let Some(i) = idx {
+                    if let Some(proj) = projections.get(i) {
+                        proj.expr.clone()
+                    } else {
+                        return Err(SqlError::Bind(format!(
+                            "GROUP BY term out of range: {ord} (must be between 1 and {})",
+                            projections.len()
+                        )));
+                    }
+                } else {
+                    return Err(SqlError::Bind(format!(
+                        "GROUP BY term out of range: {ord} (must be between 1 and {})",
+                        projections.len()
+                    )));
+                }
+            } else if let Expr::ColumnRef {
+                table: None,
+                column,
+            } = gb_expr
+            {
+                if let Ok(target) = scope.resolve_column(None, column) {
+                    BoundExpr::Column(target)
+                } else if let Some(proj) = projections
+                    .iter()
+                    .find(|p| p.name.eq_ignore_ascii_case(column))
+                {
+                    proj.expr.clone()
+                } else {
+                    return Err(SqlError::Bind(format!("no such column: {column}")));
+                }
+            } else {
+                bind_expr_in_scope_views(gb_expr, &scope, catalog, params, view_stack)?
+            };
+            if expr_contains_aggregate(&bound_gb) {
+                return Err(SqlError::Bind(
+                    "misuse of aggregate function in GROUP BY clause".into(),
+                ));
+            }
+            group_by.push(bound_gb);
+        }
+
+        let mut bound_having = stmt
+            .having
+            .as_ref()
+            .map(|e| {
+                bind_expr_with_alias_fallback(
+                    e,
+                    &scope,
+                    &projections,
+                    catalog,
+                    params,
+                    view_stack,
+                )
+            })
+            .transpose()?;
+
+        let mut agg_calls = Vec::new();
+        let base_slot = scope.total_slots;
+
+        for proj in &mut projections {
+            proj.expr = rewrite_aggregates(&proj.expr, base_slot, &mut agg_calls, false)?;
+        }
+        if let Some(ref mut hv) = bound_having {
+            *hv = rewrite_aggregates(hv, base_slot, &mut agg_calls, false)?;
+        }
+        for ob in &mut order_by {
+            ob.expr = rewrite_aggregates(&ob.expr, base_slot, &mut agg_calls, false)?;
+        }
+
+        (
+            Some(BoundAggregate {
+                group_by,
+                aggregates: agg_calls,
+                input_col_count: scope.total_slots,
+            }),
+            bound_having,
+        )
+    } else {
+        (None, None)
+    };
+
     let empty_scope = BindScope::default();
     let limit = stmt
         .limit
         .as_ref()
-        .map(|e| bind_expr_in_scope(e, &empty_scope, catalog, params))
+        .map(|e| bind_expr_in_scope_views(e, &empty_scope, catalog, params, view_stack))
         .transpose()?;
     let offset = stmt
         .offset
         .as_ref()
-        .map(|e| bind_expr_in_scope(e, &empty_scope, catalog, params))
+        .map(|e| bind_expr_in_scope_views(e, &empty_scope, catalog, params, view_stack))
         .transpose()?;
 
     Ok(BoundSelect {
@@ -908,6 +1245,9 @@ fn bind_select(
         from,
         projections,
         where_clause,
+        aggregate,
+        having,
+        compound: Vec::new(),
         order_by,
         limit,
         offset,
@@ -919,19 +1259,22 @@ fn bind_join_clause(
     scope: &mut BindScope,
     catalog: &Catalog,
     params: &mut ParamBinder,
+    view_stack: &mut Vec<String>,
 ) -> Result<BoundJoin, SqlError> {
     if matches!(jc.kind, JoinKind::NaturalInner | JoinKind::NaturalLeft) {
         return Err(SqlError::Exec("NATURAL JOIN is not yet supported".into()));
     }
 
     let left_sources_len = scope.sources.len();
-    let (right_src, right_explicit) = bind_table_ref(&jc.table, catalog, params)?;
+    let (right_src, right_explicit) = bind_table_ref(&jc.table, catalog, params, view_stack)?;
     scope.push_source(&right_src, right_explicit);
     let right_source_idx = left_sources_len;
 
     let on = match &jc.constraint {
         None => None,
-        Some(JoinConstraint::On(expr)) => Some(bind_expr_in_scope(expr, scope, catalog, params)?),
+        Some(JoinConstraint::On(expr)) => {
+            Some(bind_expr_in_scope_views(expr, scope, catalog, params, view_stack)?)
+        }
         Some(JoinConstraint::Using(cols)) => {
             if cols.is_empty() {
                 return Err(SqlError::Bind("USING clause cannot be empty".into()));
@@ -984,6 +1327,7 @@ fn bind_order_by_expr(
     projections: &[BoundProjection],
     catalog: &Catalog,
     params: &mut ParamBinder,
+    view_stack: &mut Vec<String>,
 ) -> Result<BoundExpr, SqlError> {
     // Support 1-based ordinal `ORDER BY 1`
     if let Expr::Literal(Value::Integer(ord)) = &item.expr {
@@ -1013,7 +1357,7 @@ fn bind_order_by_expr(
             }
         }
     }
-    bind_expr_in_scope(&item.expr, scope, catalog, params)
+    bind_expr_with_alias_fallback(&item.expr, scope, projections, catalog, params, view_stack)
 }
 
 fn bind_insert(
@@ -1368,6 +1712,59 @@ fn bind_drop_index(
     })
 }
 
+fn bind_create_view(
+    stmt: &CreateViewStmt,
+    catalog: &Catalog,
+) -> Result<BoundCreateView, SqlError> {
+    if stmt.temporary {
+        return Err(SqlError::Exec(
+            "TEMPORARY views are not supported".into(),
+        ));
+    }
+    if stmt.name.to_ascii_lowercase().starts_with("sqlite_") {
+        return Err(SqlError::Bind(format!(
+            "object name reserved for internal use: {}",
+            stmt.name
+        )));
+    }
+    let already_exists = catalog.view(&stmt.name).is_some()
+        || catalog.table(&stmt.name).is_some()
+        || catalog.index(&stmt.name).is_some();
+    if already_exists && !stmt.if_not_exists {
+        return Err(SqlError::Bind(format!(
+            "view {} already exists",
+            stmt.name
+        )));
+    }
+    Ok(BoundCreateView {
+        stmt: stmt.clone(),
+        already_exists,
+    })
+}
+
+fn bind_drop_view(
+    stmt: &DropViewStmt,
+    catalog: &Catalog,
+) -> Result<BoundDropView, SqlError> {
+    let existing = catalog.view(&stmt.name).cloned();
+    if existing.is_none() && !stmt.if_exists {
+        return Err(SqlError::Bind(format!("no such view: {}", stmt.name)));
+    }
+    let schema_rowid = existing.as_ref().and_then(|v| {
+        catalog
+            .entries()
+            .iter()
+            .find(|e| e.kind == SchemaObjectKind::View && e.name.eq_ignore_ascii_case(&v.name))
+            .map(|e| e.rowid)
+    });
+    Ok(BoundDropView {
+        name: stmt.name.clone(),
+        if_exists: stmt.if_exists,
+        existing,
+        schema_rowid,
+    })
+}
+
 /// Binds an AST expression against an optional single-table scope and parameter binder.
 pub fn bind_expr(
     expr: &Expr,
@@ -1387,27 +1784,99 @@ fn bind_expr_in_scope(
     catalog: &Catalog,
     params: &mut ParamBinder,
 ) -> Result<BoundExpr, SqlError> {
+    let mut view_stack = Vec::new();
+    bind_expr_in_scope_views(expr, scope, catalog, params, &mut view_stack)
+}
+
+fn bind_expr_in_scope_views(
+    expr: &Expr,
+    scope: &BindScope,
+    catalog: &Catalog,
+    params: &mut ParamBinder,
+    view_stack: &mut Vec<String>,
+) -> Result<BoundExpr, SqlError> {
+    bind_expr_core(expr, scope, None, catalog, params, view_stack)
+}
+
+fn bind_expr_with_alias_fallback(
+    expr: &Expr,
+    scope: &BindScope,
+    projections: &[BoundProjection],
+    catalog: &Catalog,
+    params: &mut ParamBinder,
+    view_stack: &mut Vec<String>,
+) -> Result<BoundExpr, SqlError> {
+    bind_expr_core(expr, scope, Some(projections), catalog, params, view_stack)
+}
+
+fn bind_expr_core(
+    expr: &Expr,
+    scope: &BindScope,
+    alias_fallback: Option<&[BoundProjection]>,
+    catalog: &Catalog,
+    params: &mut ParamBinder,
+    view_stack: &mut Vec<String>,
+) -> Result<BoundExpr, SqlError> {
     match expr {
         Expr::Literal(v) => Ok(BoundExpr::Literal(v.clone())),
         Expr::ColumnRef {
             table: qualifier,
             column,
         } => {
-            let target = scope.resolve_column(qualifier.as_deref(), column)?;
-            Ok(BoundExpr::Column(target))
+            if let Ok(target) = scope.resolve_column(qualifier.as_deref(), column) {
+                return Ok(BoundExpr::Column(target));
+            }
+            if qualifier.is_none() {
+                if let Some(projs) = alias_fallback {
+                    if let Some(proj) = projs.iter().find(|p| p.name.eq_ignore_ascii_case(column)) {
+                        return Ok(proj.expr.clone());
+                    }
+                }
+            }
+            scope
+                .resolve_column(qualifier.as_deref(), column)
+                .map(BoundExpr::Column)
         }
         Expr::Param(name) => Ok(BoundExpr::Param(params.bind_param(name)?)),
         Expr::UnaryOp { op, expr } => Ok(BoundExpr::UnaryOp {
             op: *op,
-            expr: Box::new(bind_expr_in_scope(expr, scope, catalog, params)?),
+            expr: Box::new(bind_expr_core(
+                expr,
+                scope,
+                alias_fallback,
+                catalog,
+                params,
+                view_stack,
+            )?),
         }),
         Expr::BinaryOp { left, op, right } => Ok(BoundExpr::BinaryOp {
-            left: Box::new(bind_expr_in_scope(left, scope, catalog, params)?),
+            left: Box::new(bind_expr_core(
+                left,
+                scope,
+                alias_fallback,
+                catalog,
+                params,
+                view_stack,
+            )?),
             op: *op,
-            right: Box::new(bind_expr_in_scope(right, scope, catalog, params)?),
+            right: Box::new(bind_expr_core(
+                right,
+                scope,
+                alias_fallback,
+                catalog,
+                params,
+                view_stack,
+            )?),
         }),
         Expr::IsNull { expr, negated } => Ok(BoundExpr::IsNull {
-            expr: Box::new(bind_expr_in_scope(expr, scope, catalog, params)?),
+            expr: Box::new(bind_expr_core(
+                expr,
+                scope,
+                alias_fallback,
+                catalog,
+                params,
+                view_stack,
+            )?),
             negated: *negated,
         }),
         Expr::Between {
@@ -1416,9 +1885,30 @@ fn bind_expr_in_scope(
             high,
             negated,
         } => Ok(BoundExpr::Between {
-            expr: Box::new(bind_expr_in_scope(expr, scope, catalog, params)?),
-            low: Box::new(bind_expr_in_scope(low, scope, catalog, params)?),
-            high: Box::new(bind_expr_in_scope(high, scope, catalog, params)?),
+            expr: Box::new(bind_expr_core(
+                expr,
+                scope,
+                alias_fallback,
+                catalog,
+                params,
+                view_stack,
+            )?),
+            low: Box::new(bind_expr_core(
+                low,
+                scope,
+                alias_fallback,
+                catalog,
+                params,
+                view_stack,
+            )?),
+            high: Box::new(bind_expr_core(
+                high,
+                scope,
+                alias_fallback,
+                catalog,
+                params,
+                view_stack,
+            )?),
             negated: *negated,
         }),
         Expr::InList {
@@ -1426,10 +1916,18 @@ fn bind_expr_in_scope(
             list,
             negated,
         } => {
-            let b_expr = bind_expr_in_scope(expr, scope, catalog, params)?;
+            let b_expr =
+                bind_expr_core(expr, scope, alias_fallback, catalog, params, view_stack)?;
             let mut b_list = Vec::with_capacity(list.len());
             for item in list {
-                b_list.push(bind_expr_in_scope(item, scope, catalog, params)?);
+                b_list.push(bind_expr_core(
+                    item,
+                    scope,
+                    alias_fallback,
+                    catalog,
+                    params,
+                    view_stack,
+                )?);
             }
             Ok(BoundExpr::InList {
                 expr: Box::new(b_expr),
@@ -1442,8 +1940,9 @@ fn bind_expr_in_scope(
             subquery,
             negated,
         } => {
-            let b_expr = bind_expr_in_scope(expr, scope, catalog, params)?;
-            let b_sub = bind_select(subquery, catalog, params)?;
+            let b_expr =
+                bind_expr_core(expr, scope, alias_fallback, catalog, params, view_stack)?;
+            let b_sub = bind_select_with_views(subquery, catalog, params, view_stack)?;
             if b_sub.projections.len() != 1 {
                 return Err(SqlError::Bind(format!(
                     "sub-select returns {} columns - expected 1",
@@ -1457,7 +1956,7 @@ fn bind_expr_in_scope(
             })
         }
         Expr::Subquery(subquery) => {
-            let b_sub = bind_select(subquery, catalog, params)?;
+            let b_sub = bind_select_with_views(subquery, catalog, params, view_stack)?;
             if b_sub.projections.len() != 1 {
                 return Err(SqlError::Bind(format!(
                     "sub-select returns {} columns - expected 1",
@@ -1467,7 +1966,7 @@ fn bind_expr_in_scope(
             Ok(BoundExpr::ScalarSubquery(Box::new(b_sub)))
         }
         Expr::Exists { subquery, negated } => {
-            let b_sub = bind_select(subquery, catalog, params)?;
+            let b_sub = bind_select_with_views(subquery, catalog, params, view_stack)?;
             Ok(BoundExpr::Exists {
                 subquery: Box::new(b_sub),
                 negated: *negated,
@@ -1479,12 +1978,52 @@ fn bind_expr_in_scope(
             escape,
             negated,
         } => Ok(BoundExpr::Like {
-            expr: Box::new(bind_expr_in_scope(expr, scope, catalog, params)?),
-            pattern: Box::new(bind_expr_in_scope(pattern, scope, catalog, params)?),
+            expr: Box::new(bind_expr_core(
+                expr,
+                scope,
+                alias_fallback,
+                catalog,
+                params,
+                view_stack,
+            )?),
+            pattern: Box::new(bind_expr_core(
+                pattern,
+                scope,
+                alias_fallback,
+                catalog,
+                params,
+                view_stack,
+            )?),
             escape: escape
                 .as_ref()
-                .map(|e| bind_expr_in_scope(e, scope, catalog, params).map(Box::new))
+                .map(|e| {
+                    bind_expr_core(e, scope, alias_fallback, catalog, params, view_stack)
+                        .map(Box::new)
+                })
                 .transpose()?,
+            negated: *negated,
+        }),
+        Expr::Glob {
+            expr,
+            pattern,
+            negated,
+        } => Ok(BoundExpr::Glob {
+            expr: Box::new(bind_expr_core(
+                expr,
+                scope,
+                alias_fallback,
+                catalog,
+                params,
+                view_stack,
+            )?),
+            pattern: Box::new(bind_expr_core(
+                pattern,
+                scope,
+                alias_fallback,
+                catalog,
+                params,
+                view_stack,
+            )?),
             negated: *negated,
         }),
         Expr::Case {
@@ -1494,18 +2033,24 @@ fn bind_expr_in_scope(
         } => {
             let b_op = operand
                 .as_ref()
-                .map(|e| bind_expr_in_scope(e, scope, catalog, params).map(Box::new))
+                .map(|e| {
+                    bind_expr_core(e, scope, alias_fallback, catalog, params, view_stack)
+                        .map(Box::new)
+                })
                 .transpose()?;
             let mut b_whens = Vec::with_capacity(when_clauses.len());
             for (w, t) in when_clauses {
                 b_whens.push((
-                    bind_expr_in_scope(w, scope, catalog, params)?,
-                    bind_expr_in_scope(t, scope, catalog, params)?,
+                    bind_expr_core(w, scope, alias_fallback, catalog, params, view_stack)?,
+                    bind_expr_core(t, scope, alias_fallback, catalog, params, view_stack)?,
                 ));
             }
             let b_else = else_clause
                 .as_ref()
-                .map(|e| bind_expr_in_scope(e, scope, catalog, params).map(Box::new))
+                .map(|e| {
+                    bind_expr_core(e, scope, alias_fallback, catalog, params, view_stack)
+                        .map(Box::new)
+                })
                 .transpose()?;
             Ok(BoundExpr::Case {
                 operand: b_op,
@@ -1514,21 +2059,35 @@ fn bind_expr_in_scope(
             })
         }
         Expr::Cast { expr, type_name } => Ok(BoundExpr::Cast {
-            expr: Box::new(bind_expr_in_scope(expr, scope, catalog, params)?),
+            expr: Box::new(bind_expr_core(
+                expr,
+                scope,
+                alias_fallback,
+                catalog,
+                params,
+                view_stack,
+            )?),
             affinity: Affinity::from_type_name(type_name),
             target_type: type_name.clone(),
         }),
         Expr::FunctionCall {
             name,
             args,
-            distinct: _,
+            distinct,
         } => {
             let (b_args, is_wildcard) = match args {
                 FunctionArgs::Wildcard => (Vec::new(), true),
                 FunctionArgs::Exprs(exprs) => {
                     let mut out = Vec::with_capacity(exprs.len());
                     for e in exprs {
-                        out.push(bind_expr_in_scope(e, scope, catalog, params)?);
+                        out.push(bind_expr_core(
+                            e,
+                            scope,
+                            alias_fallback,
+                            catalog,
+                            params,
+                            view_stack,
+                        )?);
                     }
                     (out, false)
                 }
@@ -1537,10 +2096,328 @@ fn bind_expr_in_scope(
                 name: name.to_ascii_uppercase(),
                 args: b_args,
                 is_wildcard,
+                distinct: *distinct,
             })
         }
-        Expr::Collate { expr, .. } => bind_expr_in_scope(expr, scope, catalog, params),
-        Expr::Parenthesized(inner) => bind_expr_in_scope(inner, scope, catalog, params),
+        Expr::Collate { expr, .. } => {
+            bind_expr_core(expr, scope, alias_fallback, catalog, params, view_stack)
+        }
+        Expr::Parenthesized(inner) => {
+            bind_expr_core(inner, scope, alias_fallback, catalog, params, view_stack)
+        }
+    }
+}
+
+fn is_aggregate_call(name: &str, arg_count: usize, is_wildcard: bool) -> bool {
+    match name {
+        "COUNT" | "SUM" | "TOTAL" | "AVG" | "GROUP_CONCAT" => true,
+        // Single-argument MIN(x)/MAX(x) is an aggregate; multi-arg MIN(a,b)/MAX(a,b) is scalar.
+        "MIN" | "MAX" => !is_wildcard && arg_count == 1,
+        _ => false,
+    }
+}
+
+fn expr_contains_aggregate(expr: &BoundExpr) -> bool {
+    match expr {
+        BoundExpr::Literal(_)
+        | BoundExpr::Column(_)
+        | BoundExpr::Param(_)
+        | BoundExpr::ScalarSubquery(_)
+        | BoundExpr::Exists { .. } => false,
+        BoundExpr::UnaryOp { expr, .. }
+        | BoundExpr::IsNull { expr, .. }
+        | BoundExpr::Cast { expr, .. } => expr_contains_aggregate(expr),
+        BoundExpr::BinaryOp { left, right, .. } => {
+            expr_contains_aggregate(left) || expr_contains_aggregate(right)
+        }
+        BoundExpr::Between {
+            expr, low, high, ..
+        } => {
+            expr_contains_aggregate(expr)
+                || expr_contains_aggregate(low)
+                || expr_contains_aggregate(high)
+        }
+        BoundExpr::InList { expr, list, .. } => {
+            expr_contains_aggregate(expr) || list.iter().any(expr_contains_aggregate)
+        }
+        BoundExpr::InSubquery { expr, .. } => expr_contains_aggregate(expr),
+        BoundExpr::Like {
+            expr,
+            pattern,
+            escape,
+            ..
+        } => {
+            expr_contains_aggregate(expr)
+                || expr_contains_aggregate(pattern)
+                || escape.as_deref().is_some_and(expr_contains_aggregate)
+        }
+        BoundExpr::Glob { expr, pattern, .. } => {
+            expr_contains_aggregate(expr) || expr_contains_aggregate(pattern)
+        }
+        BoundExpr::Case {
+            operand,
+            when_clauses,
+            else_clause,
+        } => {
+            operand.as_deref().is_some_and(expr_contains_aggregate)
+                || when_clauses
+                    .iter()
+                    .any(|(w, t)| expr_contains_aggregate(w) || expr_contains_aggregate(t))
+                || else_clause.as_deref().is_some_and(expr_contains_aggregate)
+        }
+        BoundExpr::FunctionCall {
+            name,
+            args,
+            is_wildcard,
+            ..
+        } => {
+            if is_aggregate_call(name, args.len(), *is_wildcard) {
+                true
+            } else {
+                args.iter().any(expr_contains_aggregate)
+            }
+        }
+    }
+}
+
+fn rewrite_aggregates(
+    expr: &BoundExpr,
+    base_slot: usize,
+    agg_calls: &mut Vec<BoundAggCall>,
+    inside_agg: bool,
+) -> Result<BoundExpr, SqlError> {
+    match expr {
+        BoundExpr::Literal(_)
+        | BoundExpr::Column(_)
+        | BoundExpr::Param(_)
+        | BoundExpr::ScalarSubquery(_)
+        | BoundExpr::Exists { .. } => Ok(expr.clone()),
+        BoundExpr::UnaryOp { op, expr } => Ok(BoundExpr::UnaryOp {
+            op: *op,
+            expr: Box::new(rewrite_aggregates(expr, base_slot, agg_calls, inside_agg)?),
+        }),
+        BoundExpr::BinaryOp { left, op, right } => Ok(BoundExpr::BinaryOp {
+            left: Box::new(rewrite_aggregates(left, base_slot, agg_calls, inside_agg)?),
+            op: *op,
+            right: Box::new(rewrite_aggregates(right, base_slot, agg_calls, inside_agg)?),
+        }),
+        BoundExpr::IsNull { expr, negated } => Ok(BoundExpr::IsNull {
+            expr: Box::new(rewrite_aggregates(expr, base_slot, agg_calls, inside_agg)?),
+            negated: *negated,
+        }),
+        BoundExpr::Between {
+            expr,
+            low,
+            high,
+            negated,
+        } => Ok(BoundExpr::Between {
+            expr: Box::new(rewrite_aggregates(expr, base_slot, agg_calls, inside_agg)?),
+            low: Box::new(rewrite_aggregates(low, base_slot, agg_calls, inside_agg)?),
+            high: Box::new(rewrite_aggregates(high, base_slot, agg_calls, inside_agg)?),
+            negated: *negated,
+        }),
+        BoundExpr::InList {
+            expr,
+            list,
+            negated,
+        } => {
+            let e = rewrite_aggregates(expr, base_slot, agg_calls, inside_agg)?;
+            let mut l = Vec::with_capacity(list.len());
+            for item in list {
+                l.push(rewrite_aggregates(item, base_slot, agg_calls, inside_agg)?);
+            }
+            Ok(BoundExpr::InList {
+                expr: Box::new(e),
+                list: l,
+                negated: *negated,
+            })
+        }
+        BoundExpr::InSubquery {
+            expr,
+            subquery,
+            negated,
+        } => Ok(BoundExpr::InSubquery {
+            expr: Box::new(rewrite_aggregates(expr, base_slot, agg_calls, inside_agg)?),
+            subquery: subquery.clone(),
+            negated: *negated,
+        }),
+        BoundExpr::Like {
+            expr,
+            pattern,
+            escape,
+            negated,
+        } => Ok(BoundExpr::Like {
+            expr: Box::new(rewrite_aggregates(expr, base_slot, agg_calls, inside_agg)?),
+            pattern: Box::new(rewrite_aggregates(
+                pattern, base_slot, agg_calls, inside_agg,
+            )?),
+            escape: escape
+                .as_ref()
+                .map(|e| rewrite_aggregates(e, base_slot, agg_calls, inside_agg).map(Box::new))
+                .transpose()?,
+            negated: *negated,
+        }),
+        BoundExpr::Glob {
+            expr,
+            pattern,
+            negated,
+        } => Ok(BoundExpr::Glob {
+            expr: Box::new(rewrite_aggregates(expr, base_slot, agg_calls, inside_agg)?),
+            pattern: Box::new(rewrite_aggregates(
+                pattern, base_slot, agg_calls, inside_agg,
+            )?),
+            negated: *negated,
+        }),
+        BoundExpr::Case {
+            operand,
+            when_clauses,
+            else_clause,
+        } => {
+            let op = operand
+                .as_ref()
+                .map(|e| rewrite_aggregates(e, base_slot, agg_calls, inside_agg).map(Box::new))
+                .transpose()?;
+            let mut whens = Vec::with_capacity(when_clauses.len());
+            for (w, t) in when_clauses {
+                whens.push((
+                    rewrite_aggregates(w, base_slot, agg_calls, inside_agg)?,
+                    rewrite_aggregates(t, base_slot, agg_calls, inside_agg)?,
+                ));
+            }
+            let el = else_clause
+                .as_ref()
+                .map(|e| rewrite_aggregates(e, base_slot, agg_calls, inside_agg).map(Box::new))
+                .transpose()?;
+            Ok(BoundExpr::Case {
+                operand: op,
+                when_clauses: whens,
+                else_clause: el,
+            })
+        }
+        BoundExpr::Cast {
+            expr,
+            affinity,
+            target_type,
+        } => Ok(BoundExpr::Cast {
+            expr: Box::new(rewrite_aggregates(expr, base_slot, agg_calls, inside_agg)?),
+            affinity: *affinity,
+            target_type: target_type.clone(),
+        }),
+        BoundExpr::FunctionCall {
+            name,
+            args,
+            is_wildcard,
+            distinct,
+        } => {
+            if is_aggregate_call(name, args.len(), *is_wildcard) {
+                if inside_agg {
+                    return Err(SqlError::Bind(format!(
+                        "misuse of aggregate function {name}(): nested aggregates are not allowed"
+                    )));
+                }
+                let call = build_bound_agg_call(name, args, *is_wildcard, *distinct)?;
+                let idx = if let Some(existing) = agg_calls.iter().position(|c| c == &call) {
+                    existing
+                } else {
+                    let i = agg_calls.len();
+                    agg_calls.push(call);
+                    i
+                };
+                Ok(BoundExpr::Column(ColumnTarget::Slot(base_slot + idx)))
+            } else {
+                let mut new_args = Vec::with_capacity(args.len());
+                for a in args {
+                    new_args.push(rewrite_aggregates(a, base_slot, agg_calls, inside_agg)?);
+                }
+                Ok(BoundExpr::FunctionCall {
+                    name: name.clone(),
+                    args: new_args,
+                    is_wildcard: *is_wildcard,
+                    distinct: *distinct,
+                })
+            }
+        }
+    }
+}
+
+fn build_bound_agg_call(
+    name: &str,
+    args: &[BoundExpr],
+    is_wildcard: bool,
+    distinct: bool,
+) -> Result<BoundAggCall, SqlError> {
+    for a in args {
+        if expr_contains_aggregate(a) {
+            return Err(SqlError::Bind(format!(
+                "misuse of aggregate function inside {name}()"
+            )));
+        }
+    }
+    match name {
+        "COUNT" => {
+            if is_wildcard {
+                if distinct {
+                    return Err(SqlError::Bind("COUNT(DISTINCT *) is not allowed".into()));
+                }
+                Ok(BoundAggCall {
+                    func: AggFunc::CountStar,
+                    arg: None,
+                    separator: None,
+                    distinct: false,
+                })
+            } else if args.len() == 1 {
+                Ok(BoundAggCall {
+                    func: AggFunc::Count,
+                    arg: Some(args[0].clone()),
+                    separator: None,
+                    distinct,
+                })
+            } else {
+                Err(SqlError::Bind(
+                    "COUNT() requires 0 (*) or 1 argument".into(),
+                ))
+            }
+        }
+        "SUM" | "TOTAL" | "AVG" | "MIN" | "MAX" => {
+            if is_wildcard || args.len() != 1 {
+                return Err(SqlError::Bind(format!(
+                    "{name}() requires exactly 1 argument"
+                )));
+            }
+            let func = match name {
+                "SUM" => AggFunc::Sum,
+                "TOTAL" => AggFunc::Total,
+                "AVG" => AggFunc::Avg,
+                "MIN" => AggFunc::Min,
+                "MAX" => AggFunc::Max,
+                _ => unreachable!(),
+            };
+            Ok(BoundAggCall {
+                func,
+                arg: Some(args[0].clone()),
+                separator: None,
+                distinct,
+            })
+        }
+        "GROUP_CONCAT" => {
+            if is_wildcard || (args.len() != 1 && args.len() != 2) {
+                return Err(SqlError::Bind(
+                    "GROUP_CONCAT() requires 1 or 2 arguments".into(),
+                ));
+            }
+            if distinct && args.len() == 2 {
+                return Err(SqlError::Bind(
+                    "DISTINCT aggregates must have exactly one argument".into(),
+                ));
+            }
+            Ok(BoundAggCall {
+                func: AggFunc::GroupConcat,
+                arg: Some(args[0].clone()),
+                separator: args.get(1).cloned(),
+                distinct,
+            })
+        }
+        _ => Err(SqlError::Bind(format!("unknown aggregate function: {name}"))),
     }
 }
 

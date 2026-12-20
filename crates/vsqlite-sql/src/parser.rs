@@ -14,7 +14,7 @@ pub const MAX_PARSE_DEPTH: usize = 64;
 /// Parses one or more semicolon-separated SQL statements.
 pub fn parse_sql(sql: &str) -> Result<Vec<Statement>, SqlError> {
     let tokens = tokenize(sql)?;
-    let mut parser = Parser::new(tokens);
+    let mut parser = Parser::new(sql, tokens);
     let mut stmts = Vec::new();
     while !parser.is_eof() {
         while parser.consume_if(&TokenKind::Semicolon) {}
@@ -41,18 +41,38 @@ pub fn parse_statement(sql: &str) -> Result<Statement, SqlError> {
     Ok(stmts.remove(0))
 }
 
-struct Parser {
+struct Parser<'a> {
+    input: &'a str,
     tokens: Vec<Token>,
     pos: usize,
     depth: usize,
 }
 
-impl Parser {
-    fn new(tokens: Vec<Token>) -> Self {
+impl<'a> Parser<'a> {
+    fn new(input: &'a str, tokens: Vec<Token>) -> Self {
         Self {
+            input,
             tokens,
             pos: 0,
             depth: 0,
+        }
+    }
+
+    fn current_span_start(&self) -> usize {
+        self.tokens
+            .get(self.pos)
+            .map(|t| t.span.start)
+            .unwrap_or(self.input.len())
+    }
+
+    fn prev_span_end(&self) -> usize {
+        if self.pos > 0 {
+            self.tokens
+                .get(self.pos - 1)
+                .map(|t| t.span.end)
+                .unwrap_or(self.input.len())
+        } else {
+            0
         }
     }
 
@@ -209,6 +229,7 @@ impl Parser {
     // ------------------------------------------------------------------
 
     fn parse_create(&mut self) -> Result<Statement, SqlError> {
+        let create_start = self.current_span_start();
         self.expect_kw("CREATE")?;
         let temporary = self.consume_kw("TEMP") || self.consume_kw("TEMPORARY");
         let unique = self.consume_kw("UNIQUE");
@@ -227,7 +248,7 @@ impl Parser {
             if unique {
                 return Err(self.err("unexpected UNIQUE before VIEW"));
             }
-            self.parse_create_view_rest(temporary)
+            self.parse_create_view_rest(temporary, create_start)
         } else {
             Err(self.err("expected TABLE, INDEX, or VIEW after CREATE"))
         }
@@ -546,7 +567,11 @@ impl Parser {
         }))
     }
 
-    fn parse_create_view_rest(&mut self, temporary: bool) -> Result<Statement, SqlError> {
+    fn parse_create_view_rest(
+        &mut self,
+        temporary: bool,
+        create_start: usize,
+    ) -> Result<Statement, SqlError> {
         let if_not_exists = if self.consume_kw("IF") {
             self.expect_kw("NOT")?;
             self.expect_kw("EXISTS")?;
@@ -564,12 +589,15 @@ impl Parser {
         };
         self.expect_kw("AS")?;
         let query = self.parse_select()?;
+        let end = self.prev_span_end().min(self.input.len());
+        let raw_sql = self.input[create_start.min(end)..end].trim().to_string();
         Ok(Statement::CreateView(CreateViewStmt {
             temporary,
             if_not_exists,
             name,
             columns,
             query,
+            raw_sql,
         }))
     }
 
@@ -733,6 +761,78 @@ impl Parser {
     }
 
     fn parse_select_inner(&mut self) -> Result<SelectStmt, SqlError> {
+        let mut stmt = self.parse_select_core()?;
+
+        let mut compound = Vec::new();
+        loop {
+            let op = if self.consume_kw("UNION") {
+                if self.consume_kw("ALL") {
+                    CompoundOp::UnionAll
+                } else {
+                    CompoundOp::Union
+                }
+            } else if self.consume_kw("INTERSECT") {
+                CompoundOp::Intersect
+            } else if self.consume_kw("EXCEPT") {
+                CompoundOp::Except
+            } else {
+                break;
+            };
+            let right = self.parse_select_core()?;
+            compound.push(CompoundSelect {
+                op,
+                select: Box::new(right),
+            });
+        }
+        stmt.compound = compound;
+
+        let mut order_by = Vec::new();
+        if self.consume_kw("ORDER") {
+            self.expect_kw("BY")?;
+            loop {
+                let expr = self.parse_expr()?;
+                let order = self.parse_optional_sort_order();
+                let nulls = if self.consume_kw("NULLS") {
+                    if self.consume_kw("FIRST") {
+                        Some(NullsOrder::First)
+                    } else if self.consume_kw("LAST") {
+                        Some(NullsOrder::Last)
+                    } else {
+                        return Err(self.err("expected FIRST or LAST after NULLS"));
+                    }
+                } else {
+                    None
+                };
+                order_by.push(OrderByItem { expr, order, nulls });
+                if !self.consume_if(&TokenKind::Comma) {
+                    break;
+                }
+            }
+        }
+        stmt.order_by = order_by;
+
+        let (limit, offset) = if self.consume_kw("LIMIT") {
+            let first = self.parse_expr()?;
+            if self.consume_kw("OFFSET") {
+                let off = self.parse_expr()?;
+                (Some(first), Some(off))
+            } else if self.consume_if(&TokenKind::Comma) {
+                // SQLite `LIMIT offset, count` syntax
+                let count = self.parse_expr()?;
+                (Some(count), Some(first))
+            } else {
+                (Some(first), None)
+            }
+        } else {
+            (None, None)
+        };
+        stmt.limit = limit;
+        stmt.offset = offset;
+
+        Ok(stmt)
+    }
+
+    fn parse_select_core(&mut self) -> Result<SelectStmt, SqlError> {
         self.expect_kw("SELECT")?;
         let distinct = if self.consume_kw("DISTINCT") {
             true
@@ -809,46 +909,6 @@ impl Parser {
             None
         };
 
-        let mut order_by = Vec::new();
-        if self.consume_kw("ORDER") {
-            self.expect_kw("BY")?;
-            loop {
-                let expr = self.parse_expr()?;
-                let order = self.parse_optional_sort_order();
-                let nulls = if self.consume_kw("NULLS") {
-                    if self.consume_kw("FIRST") {
-                        Some(NullsOrder::First)
-                    } else if self.consume_kw("LAST") {
-                        Some(NullsOrder::Last)
-                    } else {
-                        return Err(self.err("expected FIRST or LAST after NULLS"));
-                    }
-                } else {
-                    None
-                };
-                order_by.push(OrderByItem { expr, order, nulls });
-                if !self.consume_if(&TokenKind::Comma) {
-                    break;
-                }
-            }
-        }
-
-        let (limit, offset) = if self.consume_kw("LIMIT") {
-            let first = self.parse_expr()?;
-            if self.consume_kw("OFFSET") {
-                let off = self.parse_expr()?;
-                (Some(first), Some(off))
-            } else if self.consume_if(&TokenKind::Comma) {
-                // SQLite `LIMIT offset, count` syntax
-                let count = self.parse_expr()?;
-                (Some(count), Some(first))
-            } else {
-                (Some(first), None)
-            }
-        } else {
-            (None, None)
-        };
-
         Ok(SelectStmt {
             distinct,
             columns,
@@ -857,9 +917,10 @@ impl Parser {
             where_clause,
             group_by,
             having,
-            order_by,
-            limit,
-            offset,
+            compound: Vec::new(),
+            order_by: Vec::new(),
+            limit: None,
+            offset: None,
         })
     }
 
@@ -1125,11 +1186,16 @@ impl Parser {
             } else if self.check_kw("NOT")
                 && (self.check_kw_at(1, "IN")
                     || self.check_kw_at(1, "LIKE")
+                    || self.check_kw_at(1, "GLOB")
                     || self.check_kw_at(1, "BETWEEN"))
             {
                 self.advance(); // NOT
                 expr = self.parse_predicate_rest(expr, true)?;
-            } else if self.check_kw("IN") || self.check_kw("LIKE") || self.check_kw("BETWEEN") {
+            } else if self.check_kw("IN")
+                || self.check_kw("LIKE")
+                || self.check_kw("GLOB")
+                || self.check_kw("BETWEEN")
+            {
                 expr = self.parse_predicate_rest(expr, false)?;
             } else {
                 break;
@@ -1189,8 +1255,15 @@ impl Parser {
                 escape,
                 negated,
             })
+        } else if self.consume_kw("GLOB") {
+            let pattern = self.parse_cmp_expr()?;
+            Ok(Expr::Glob {
+                expr: Box::new(expr),
+                pattern: Box::new(pattern),
+                negated,
+            })
         } else {
-            Err(self.err("expected BETWEEN, IN, or LIKE"))
+            Err(self.err("expected BETWEEN, IN, LIKE, or GLOB"))
         }
     }
 

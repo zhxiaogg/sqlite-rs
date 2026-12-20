@@ -464,6 +464,46 @@ pub fn sql_is_not(a: &Value, b: &Value) -> TriBool {
     sql_is(a, b).not()
 }
 
+/// Canonical hashable key representing a [`Value`] under SQLite3 `IS` / `GROUP BY` /
+/// `DISTINCT` equality semantics (`NULL == NULL`, `-0.0 == 0.0`, `Integer(i) == Real(i as f64)`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ValueKey {
+    Null,
+    Int(i64),
+    Real(u64),
+    Text(String),
+    Blob(Vec<u8>),
+}
+
+impl ValueKey {
+    /// Converts a [`Value`] into a canonical [`ValueKey`].
+    pub fn from_value(v: &Value) -> Self {
+        match v {
+            Value::Null => ValueKey::Null,
+            Value::Integer(i) => ValueKey::Int(*i),
+            Value::Real(r) => {
+                if r.is_nan() {
+                    return ValueKey::Null;
+                }
+                let norm = if *r == 0.0 { 0.0 } else { *r };
+                if norm.is_finite() && norm.fract() == 0.0 {
+                    const MIN_F: f64 = -9223372036854775808.0;
+                    const MAX_EXCL_F: f64 = 9223372036854775808.0;
+                    if (MIN_F..MAX_EXCL_F).contains(&norm) {
+                        let i = norm as i64;
+                        if (i as f64) == norm {
+                            return ValueKey::Int(i);
+                        }
+                    }
+                }
+                ValueKey::Real(norm.to_bits())
+            }
+            Value::Text(s) => ValueKey::Text(s.clone()),
+            Value::Blob(b) => ValueKey::Blob(b.clone()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
