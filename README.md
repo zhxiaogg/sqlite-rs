@@ -28,6 +28,28 @@ lake build
 ./ci/audit.sh
 ```
 
+## Try the `vsqlite` CLI (v0.1)
+
+Build the playable CLI binary calling our verified `vsqlite-core` codecs and `Pager<PosixFile>`:
+
+```bash
+cargo build --release -p vsqlite-cli
+```
+
+Then run it directly on any SQLite3 `.db` file (and optional sibling `.db-wal`):
+
+```bash
+# Decode the 100-byte database header (and validate <path.db>-wal if present)
+./target/release/vsqlite inspect path/to/sample.db
+
+# Dump a raw 1-based page via Pager<PosixFile> with B-tree page-type hint
+./target/release/vsqlite page path/to/sample.db 1 --bytes 128
+
+# Encode / decode canonical SQLite3 varints
+./target/release/vsqlite varint encode 300
+./target/release/vsqlite varint decode "82 2c"
+```
+
 ## Documentation
 
 - [`docs/verified-sqlite-research.md`](docs/verified-sqlite-research.md) — Technical feasibility study, toolchain evaluation, and phased roadmap.

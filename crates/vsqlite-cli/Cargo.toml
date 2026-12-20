@@ -1,0 +1,15 @@
+[package]
+name = "vsqlite-cli"
+version = "0.1.0"
+description = "Playable CLI inspector and codec tool for vsqlite"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "vsqlite"
+path = "src/main.rs"
+
+[dependencies]
+vsqlite-core = { path = "../vsqlite-core" }
+vsqlite-vfs = { path = "../vsqlite-vfs" }

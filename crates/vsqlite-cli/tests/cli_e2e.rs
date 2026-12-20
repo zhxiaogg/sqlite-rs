@@ -1,0 +1,219 @@
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static NEXT_DIR_ID: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        let pid = std::process::id();
+        let seq = NEXT_DIR_ID.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("vsqlite-cli-{prefix}-{pid}-{nanos}-{seq}"));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn vsqlite(args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_vsqlite"))
+        .args(args)
+        .output()
+        .expect("failed to execute vsqlite binary")
+}
+
+/// Uses local `sqlite3` to create a WAL-mode database and snapshots both `.db`
+/// and `.db-wal` before `sqlite3` closes and auto-checkpoints the WAL away.
+fn create_sqlite3_wal_fixture(dir: &Path) -> (PathBuf, PathBuf) {
+    let live_db = dir.join("live.db");
+    let live_wal = dir.join("live.db-wal");
+    let snap_db = dir.join("sample.db");
+    let snap_wal = dir.join("sample.db-wal");
+
+    let sql = format!(
+        "\
+PRAGMA page_size = 4096;
+PRAGMA journal_mode = WAL;
+PRAGMA wal_autocheckpoint = 0;
+PRAGMA user_version = 42;
+PRAGMA application_id = 12345;
+CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+INSERT INTO items(name) VALUES ('alpha'), ('beta'), ('gamma');
+PRAGMA wal_checkpoint(TRUNCATE);
+INSERT INTO items(name) VALUES ('delta'), ('epsilon');
+.shell cp '{live_db}' '{snap_db}'
+.shell cp '{live_wal}' '{snap_wal}'
+",
+        live_db = live_db.display(),
+        snap_db = snap_db.display(),
+        live_wal = live_wal.display(),
+        snap_wal = snap_wal.display(),
+    );
+
+    let mut child = Command::new("sqlite3")
+        .arg(&live_db)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("sqlite3 binary must be installed for CLI e2e tests");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(sql.as_bytes())
+        .expect("failed to write SQL script to sqlite3 stdin");
+    let output = child.wait_with_output().expect("failed to wait on sqlite3");
+    assert!(
+        output.status.success(),
+        "sqlite3 failed: stdout={}, stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(snap_db.exists(), "snapshot db missing");
+    assert!(snap_wal.exists(), "snapshot wal missing");
+    assert!(
+        fs::metadata(&snap_wal).unwrap().len() > 32,
+        "snapshot wal should contain frames"
+    );
+
+    (snap_db, snap_wal)
+}
+
+#[test]
+fn help_and_version_succeed() {
+    let help = vsqlite(&["--help"]);
+    assert!(help.status.success());
+    let stdout = String::from_utf8_lossy(&help.stdout);
+    assert!(stdout.contains("vsqlite inspect <path.db>"));
+    assert!(stdout.contains("vsqlite page <path.db> <page_no>"));
+    assert!(stdout.contains("vsqlite varint encode <u64>"));
+    assert!(stdout.contains("vsqlite varint decode <hex>"));
+
+    let ver = vsqlite(&["--version"]);
+    assert!(ver.status.success());
+    let vout = String::from_utf8_lossy(&ver.stdout);
+    assert!(vout.starts_with("vsqlite "));
+}
+
+#[test]
+fn inspect_real_sqlite3_wal_db_and_detect_torn_frame() {
+    let dir = TempDir::new("inspect");
+    let (db_path, wal_path) = create_sqlite3_wal_fixture(dir.path());
+
+    let out = vsqlite(&["inspect", db_path.to_str().unwrap()]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Page size:              4096 bytes"));
+    assert!(stdout.contains("Format write version:   2 (WAL)"));
+    assert!(stdout.contains("Format read version:    2 (WAL)"));
+    assert!(stdout.contains("Text encoding:          1 (UTF-8)"));
+    assert!(stdout.contains("User version:           42"));
+    assert!(stdout.contains("WAL:"));
+    assert!(stdout.contains("Format version:         3007000"));
+    assert!(stdout.contains("Torn/invalid frame:     NO"));
+
+    // Append partial trailing bytes to simulate a torn WAL write.
+    let mut wal_file = OpenOptions::new().append(true).open(&wal_path).unwrap();
+    wal_file.write_all(&[0xde, 0xad, 0xbe, 0xef, 0x01]).unwrap();
+    drop(wal_file);
+
+    let out_torn = vsqlite(&["inspect", db_path.to_str().unwrap()]);
+    assert!(out_torn.status.success());
+    let stdout_torn = String::from_utf8_lossy(&out_torn.stdout);
+    assert!(stdout_torn.contains("Torn/invalid frame:     YES (5 trailing partial bytes)"));
+}
+
+#[test]
+fn page_dumps_header_and_btree_metadata() {
+    let dir = TempDir::new("page");
+    let (db_path, _) = create_sqlite3_wal_fixture(dir.path());
+
+    let out = vsqlite(&["page", db_path.to_str().unwrap(), "1", "--bytes", "128"]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Page: 1"));
+    assert!(stdout.contains("Page size:              4096 bytes"));
+    assert!(stdout.contains("Showing bytes:          0..128"));
+    assert!(stdout.contains("SQLite format 3."));
+    assert!(stdout.contains("0x0d (Table Leaf, header offset 100)"));
+
+    let out2 = vsqlite(&["page", db_path.to_str().unwrap(), "1", "--hex", "--bytes", "32"]);
+    assert!(out2.status.success());
+    let stdout2 = String::from_utf8_lossy(&out2.stdout);
+    assert!(stdout2.contains("Showing bytes:          0..32"));
+    assert!(stdout2.contains("00000000  53 51 4c 69 74 65 20 66  6f 72 6d 61 74 20 33 00"));
+}
+
+#[test]
+fn varint_encode_and_decode_roundtrip() {
+    let enc = vsqlite(&["varint", "encode", "300"]);
+    assert!(enc.status.success());
+    let enc_out = String::from_utf8_lossy(&enc.stdout);
+    assert!(enc_out.contains("value: 300"));
+    assert!(enc_out.contains("len:   2 bytes"));
+    assert!(enc_out.contains("hex:   82 2c"));
+
+    let dec = vsqlite(&["varint", "decode", "0x82 2c"]);
+    assert!(dec.status.success());
+    let dec_out = String::from_utf8_lossy(&dec.stdout);
+    assert!(dec_out.contains("value:      300"));
+    assert!(dec_out.contains("bytes_read: 2"));
+
+    let enc_max = vsqlite(&["varint", "encode", "18446744073709551615"]);
+    assert!(enc_max.status.success());
+    let max_out = String::from_utf8_lossy(&enc_max.stdout);
+    assert!(max_out.contains("len:   9 bytes"));
+    assert!(max_out.contains("ff ff ff ff ff ff ff ff ff"));
+
+    let dec_max = vsqlite(&["varint", "decode", "ff:ff:ff:ff:ff:ff:ff:ff:ff"]);
+    assert!(dec_max.status.success());
+    assert!(String::from_utf8_lossy(&dec_max.stdout).contains("value:      18446744073709551615"));
+}
+
+#[test]
+fn errors_return_nonzero_exit_code() {
+    let dir = TempDir::new("errors");
+    let missing = dir.path().join("does-not-exist.db");
+    assert!(!vsqlite(&["inspect", missing.to_str().unwrap()]).status.success());
+
+    let corrupt = dir.path().join("corrupt.db");
+    fs::write(&corrupt, vec![0u8; 256]).unwrap();
+    assert!(!vsqlite(&["inspect", corrupt.to_str().unwrap()]).status.success());
+    assert!(!vsqlite(&["page", corrupt.to_str().unwrap(), "1"]).status.success());
+
+    let (valid_db, _) = create_sqlite3_wal_fixture(dir.path());
+    assert!(!vsqlite(&["page", valid_db.to_str().unwrap(), "0"]).status.success());
+    assert!(!vsqlite(&["page", valid_db.to_str().unwrap(), "999"]).status.success());
+
+    assert!(!vsqlite(&["varint", "encode", "not-a-number"]).status.success());
+    assert!(!vsqlite(&["varint", "decode", "81"]).status.success());
+    assert!(!vsqlite(&["varint", "decode", "zz"]).status.success());
+    assert!(!vsqlite(&["bogus"]).status.success());
+}
