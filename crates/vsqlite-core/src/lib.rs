@@ -61,10 +61,13 @@ pub use wal::{
 
 pub mod btree;
 pub use btree::{
-    alloc_cell, decode_page, defrag, encode_interior_index_cell, encode_interior_table_cell,
-    encode_leaf_index_cell, encode_leaf_table_cell, encode_page, inline_payload_len,
-    is_valid_cell_bytes, parse_cell, AllocError, CellSlot, Freeblock, PageConfig, PageKind,
-    ParsedCell, SlottedPage,
+    alloc_cell, build_overflow, decode_page, default_overflow_fuel, defrag,
+    encode_interior_index_cell, encode_interior_table_cell, encode_leaf_index_cell,
+    encode_leaf_table_cell, encode_page, inline_payload_len, is_valid_cell_bytes,
+    materialize_overflow, overflow_page_capacity, overflow_pages_needed, parse_cell,
+    read_cell_payload, split_cell_payload, validate_overflow, AllocError, CellSlot, Freeblock,
+    OverflowPageReader, OverflowPageWriter, PageConfig, PageKind, PageSliceStore, ParsedCell,
+    SlottedPage, ValidatedOverflowChain, VecPageStore, OVERFLOW_HEADER_SIZE,
 };
 
 /// Checks whether a 16-byte prefix matches the SQLite3 file format magic header.

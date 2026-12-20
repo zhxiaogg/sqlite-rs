@@ -12,4 +12,5 @@ import Specs.CrashRefinement
 import Specs.Checkpoint
 import Specs.BTree.Cell
 import Specs.BTree.Page
+import Specs.BTree.Overflow
 import Specs.Record
