@@ -10,3 +10,4 @@ import Proofs.Header
 import Proofs.PagerCache
 import Proofs.WalCommit
 import Proofs.WalRecovery
+import Proofs.Checkpoint

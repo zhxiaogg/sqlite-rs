@@ -9,3 +9,4 @@ import Specs.Header
 import Specs.PagerState
 import Specs.WalLog
 import Specs.CrashRefinement
+import Specs.Checkpoint
