@@ -122,6 +122,33 @@ impl<'a> ParsedCell<'a> {
             | Self::InteriorIndex { byte_len, .. } => byte_len,
         }
     }
+
+    /// Returns `(total_payload_len, inline_payload, overflow_page)` for cell kinds
+    /// that carry payload (`LeafTable`, `LeafIndex`, `InteriorIndex`), or `None`
+    /// for `InteriorTable`.
+    pub fn payload_info(&self) -> Option<(u64, &'a [u8], Option<u32>)> {
+        match *self {
+            Self::LeafTable {
+                total_payload_len,
+                inline_payload,
+                overflow_page,
+                ..
+            }
+            | Self::LeafIndex {
+                total_payload_len,
+                inline_payload,
+                overflow_page,
+                ..
+            }
+            | Self::InteriorIndex {
+                total_payload_len,
+                inline_payload,
+                overflow_page,
+                ..
+            } => Some((total_payload_len, inline_payload, overflow_page)),
+            Self::InteriorTable { .. } => None,
+        }
+    }
 }
 
 /// Computes `(inline_payload_len, has_overflow)` for a cell with `total_payload` bytes
