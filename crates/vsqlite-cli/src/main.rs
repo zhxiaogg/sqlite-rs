@@ -1,7 +1,7 @@
-//! `vsqlite` CLI (v0.2) — DB/WAL inspector, recovery, checkpoint, page dumper, and varint tool.
+//! `vsqlite` CLI (v0.3) — DB/WAL inspector, catalog/B-Tree reader, recovery, checkpoint, page dumper, and varint tool.
 //!
-//! Built directly on the verified `vsqlite-core` codecs, WAL recovery/checkpoint,
-//! and `Pager<PosixFile>`.
+//! Built directly on the verified `vsqlite-core` codecs, B-Tree cursors, WAL
+//! recovery/checkpoint, `Pager<PosixFile>`, and `vsqlite-sql` catalog loader.
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -10,10 +10,11 @@ use std::process::ExitCode;
 use vsqlite_core::vfs::DiskFile;
 use vsqlite_core::{
     decode_header, decode_record, decode_varint, decode_wal_frame_header, decode_wal_header,
-    encode_varint, recover_wal_file, verify_wal_frame_checksum, CheckpointMode, DatabaseHeader,
-    PageNo, Pager, PagerError, RecordValue, WalChecksumEndian, SQLITE_HEADER_SIZE,
-    WAL_FRAME_HEADER_SIZE, WAL_HEADER_SIZE,
+    encode_varint, lookup_table, recover_wal_file, scan_table, verify_wal_frame_checksum,
+    CheckpointMode, DatabaseHeader, KeyBound, PageNo, Pager, PagerError, PagerPageStore,
+    RecordValue, WalChecksumEndian, SQLITE_HEADER_SIZE, WAL_FRAME_HEADER_SIZE, WAL_HEADER_SIZE,
 };
+use vsqlite_sql::{load_catalog, SchemaObjectKind, TableSchema};
 use vsqlite_vfs::PosixFile;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -49,6 +50,9 @@ fn run(args: &[String]) -> Result<(), String> {
         "recover" => cmd_recover(&args[1..]),
         "checkpoint" => cmd_checkpoint(&args[1..]),
         "page" => cmd_page(&args[1..]),
+        "tables" => cmd_tables(&args[1..]),
+        "scan" => cmd_scan(&args[1..]),
+        "get" => cmd_get(&args[1..]),
         "varint" => cmd_varint(&args[1..]),
         "record" => cmd_record(&args[1..]),
         other => Err(format!(
@@ -67,6 +71,9 @@ USAGE:
     vsqlite recover <path.db>
     vsqlite checkpoint <path.db> [--mode full|passive]
     vsqlite page <path.db> <page_no> [--hex] [--bytes N]
+    vsqlite tables <path.db>
+    vsqlite scan <path.db> <table> [--limit N]
+    vsqlite get <path.db> <table> <rowid>
     vsqlite varint encode <u64>
     vsqlite varint decode <hex>
     vsqlite record decode <hex>
@@ -95,6 +102,19 @@ COMMANDS:
         (wal frame N vs. main db), metadata, and a hex+ASCII dump (default:
         first {DEFAULT_DUMP_BYTES} bytes).
 
+    tables <path.db>
+        Load sqlite_schema via vsqlite_sql::catalog (WAL-first when <path.db>-wal
+        exists) and print every table, index, view, and trigger with its root
+        page and CREATE SQL.
+
+    scan <path.db> <table> [--limit N]
+        Scan rows from <table> via verified scan_table + decode_record (WAL-first
+        when <path.db>-wal exists) and print rowid + decoded column values.
+
+    get <path.db> <table> <rowid>
+        Point-lookup a single row by i64 rowid via verified lookup_table +
+        decode_record (WAL-first when <path.db>-wal exists).
+
     varint encode <u64>
         Encode an unsigned 64-bit integer as a canonical SQLite3 varint.
 
@@ -110,6 +130,9 @@ EXAMPLES:
     vsqlite recover sample.db
     vsqlite checkpoint sample.db --mode full
     vsqlite page sample.db 1 --bytes 256
+    vsqlite tables sample.db
+    vsqlite scan sample.db items --limit 10
+    vsqlite get sample.db items 4
     vsqlite varint encode 300
     vsqlite varint decode \"82 2c\"
     vsqlite record decode \"04 01 17 09 2a 68 65 6c 6c 6f\""
@@ -660,6 +683,331 @@ fn print_hex_dump(data: &[u8]) {
         }
         println!("|");
     }
+}
+
+const BTREE_CACHE_CAPACITY: usize = 16;
+
+fn with_pager_store<T>(
+    db_path: &Path,
+    f: impl FnOnce(&mut PagerPageStore<'_, PosixFile>) -> Result<T, String>,
+) -> Result<T, String> {
+    let (file, hdr) = open_db_and_header(db_path)?;
+    let file_size = file
+        .file_size()
+        .map_err(|e| format!("failed to stat '{}': {e:?}", db_path.display()))?;
+    let page_size = hdr.page_size as usize;
+    let usable_size = page_size
+        .checked_sub(usize::from(hdr.reserved_space))
+        .ok_or_else(|| "reserved_space exceeds page_size".to_string())?;
+    let db_file_pages = u32::try_from(file_size / page_size as u64).unwrap_or(u32::MAX);
+
+    let wal_path = wal_path_for(db_path);
+    let mut pager = if wal_path.exists() {
+        let wal_file = PosixFile::open(&wal_path)
+            .map_err(|e| format!("failed to open WAL '{}': {e:?}", wal_path.display()))?;
+        Pager::open_and_recover(file, wal_file, page_size, BTREE_CACHE_CAPACITY)
+            .map_err(|e| format!("failed to initialize pager with WAL recovery: {e:?}"))?
+    } else {
+        Pager::new(file, page_size, BTREE_CACHE_CAPACITY)
+            .map_err(|e| format!("failed to initialize pager: {e:?}"))?
+    };
+
+    let wal_max_page = pager
+        .wal_index()
+        .entries()
+        .iter()
+        .map(|e| e.page_no.get())
+        .max()
+        .unwrap_or(0);
+    let page_count = hdr
+        .database_size_pages
+        .max(db_file_pages)
+        .max(wal_max_page);
+
+    pager
+        .begin_read()
+        .map_err(|e| format!("failed to begin read transaction: {e:?}"))?;
+
+    let result = PagerPageStore::new(&mut pager, page_count, usable_size)
+        .map_err(|e| format!("failed to initialize B-tree page store: {e:?}"))
+        .and_then(|mut store| f(&mut store));
+
+    let rollback_res = pager
+        .rollback()
+        .map_err(|e| format!("failed to end read transaction: {e:?}"));
+    let value = result?;
+    rollback_res?;
+    Ok(value)
+}
+
+fn schema_kind_label(kind: SchemaObjectKind) -> &'static str {
+    match kind {
+        SchemaObjectKind::Table => "table",
+        SchemaObjectKind::Index => "index",
+        SchemaObjectKind::View => "view",
+        SchemaObjectKind::Trigger => "trigger",
+    }
+}
+
+fn cmd_tables(args: &[String]) -> Result<(), String> {
+    if args.len() != 1 {
+        return Err("usage: vsqlite tables <path.db>".to_string());
+    }
+    let db_path = Path::new(&args[0]);
+    let catalog = with_pager_store(db_path, |store| {
+        load_catalog(store).map_err(|e| format!("failed to load catalog: {e}"))
+    })?;
+
+    println!("Schema: {}", db_path.display());
+    if catalog.entries().is_empty() {
+        println!("  (empty schema)");
+        return Ok(());
+    }
+
+    let type_w = 7;
+    let name_w = catalog
+        .entries()
+        .iter()
+        .map(|e| e.name.len())
+        .max()
+        .unwrap_or(4)
+        .max(4);
+    let root_w = 8;
+
+    println!(
+        "{:<type_w$}  {:<name_w$}  {:>root_w$}  SQL",
+        "TYPE", "NAME", "ROOTPAGE"
+    );
+    println!(
+        "{:-<type_w$}  {:-<name_w$}  {:-<root_w$}  {:-<3}",
+        "", "", "", ""
+    );
+    for entry in catalog.entries() {
+        let sql_display = entry
+            .sql
+            .as_deref()
+            .map(|s| s.lines().map(str::trim).collect::<Vec<_>>().join(" "))
+            .unwrap_or_else(|| "(autoindex)".to_string());
+        println!(
+            "{:<type_w$}  {:<name_w$}  {:>root_w$}  {}",
+            schema_kind_label(entry.kind),
+            entry.name,
+            entry.rootpage,
+            sql_display
+        );
+    }
+
+    Ok(())
+}
+
+fn format_record_value_compact(val: &RecordValue) -> String {
+    match val {
+        RecordValue::Null => "NULL".to_string(),
+        RecordValue::Integer(v) => v.to_string(),
+        RecordValue::Real(bits) => format!("{}", f64::from_bits(*bits)),
+        RecordValue::Blob(data) => format!("BLOB({})", format_hex(data)),
+        RecordValue::Text(data) => match std::str::from_utf8(data) {
+            Ok(s) => s.to_string(),
+            Err(_) => format!("TEXT({})", format_hex(data)),
+        },
+    }
+}
+
+fn format_row_cells(table: &TableSchema, rowid: i64, values: &[RecordValue]) -> Vec<String> {
+    let mut cells = Vec::with_capacity(values.len() + 1);
+    cells.push(rowid.to_string());
+    for (idx, val) in values.iter().enumerate() {
+        let is_ipk = table
+            .columns
+            .get(idx)
+            .is_some_and(|c| c.is_integer_primary_key);
+        if is_ipk && matches!(val, RecordValue::Null) {
+            cells.push(rowid.to_string());
+        } else {
+            cells.push(format_record_value_compact(val));
+        }
+    }
+    cells
+}
+
+fn cmd_scan(args: &[String]) -> Result<(), String> {
+    if args.len() < 2 {
+        return Err("usage: vsqlite scan <path.db> <table> [--limit N]".to_string());
+    }
+    let db_path = Path::new(&args[0]);
+    let table_name = &args[1];
+    let mut limit: Option<usize> = None;
+    let mut i = 2usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--limit" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value after --limit".to_string())?;
+                let parsed: usize = val
+                    .parse()
+                    .map_err(|_| format!("invalid --limit value '{val}'"))?;
+                limit = Some(parsed);
+                i += 2;
+            }
+            other => {
+                return Err(format!("unknown flag '{other}' for 'vsqlite scan'"));
+            }
+        }
+    }
+
+    let (table, raw_rows) = with_pager_store(db_path, |store| {
+        let catalog = load_catalog(store).map_err(|e| format!("failed to load catalog: {e}"))?;
+        let table = catalog
+            .table(table_name)
+            .cloned()
+            .ok_or_else(|| format!("table '{table_name}' not found in '{}'", db_path.display()))?;
+        if table.rootpage == 0 {
+            return Err(format!(
+                "table '{table_name}' has rootpage 0 and cannot be scanned directly"
+            ));
+        }
+        let root = PageNo::new(table.rootpage)
+            .map_err(|_| format!("invalid rootpage {} for table '{table_name}'", table.rootpage))?;
+        let rows = scan_table(store, root, KeyBound::Unbounded, KeyBound::Unbounded)
+            .map_err(|e| format!("failed to scan table '{table_name}': {e:?}"))?;
+        Ok((table, rows))
+    })?;
+
+    let total_rows = raw_rows.len();
+    let take_count = limit.map_or(total_rows, |n| n.min(total_rows));
+
+    let mut headers = vec!["rowid".to_string()];
+    for col in &table.columns {
+        headers.push(col.name.clone());
+    }
+
+    let mut formatted_rows = Vec::with_capacity(take_count);
+    for (rowid, payload) in raw_rows.into_iter().take(take_count) {
+        let values = decode_record(&payload)
+            .map_err(|e| format!("failed to decode record at rowid {rowid}: {e:?}"))?;
+        while headers.len() < values.len() + 1 {
+            headers.push(format!("col{}", headers.len() - 1));
+        }
+        formatted_rows.push(format_row_cells(&table, rowid, &values));
+    }
+
+    let mut widths: Vec<usize> = headers.iter().map(|h| h.len()).collect();
+    for row in &formatted_rows {
+        for (idx, cell) in row.iter().enumerate() {
+            if let Some(w) = widths.get_mut(idx) {
+                *w = (*w).max(cell.len());
+            }
+        }
+    }
+
+    let print_row = |cells: &[String]| {
+        let parts: Vec<String> = cells
+            .iter()
+            .enumerate()
+            .map(|(idx, cell)| {
+                let w = widths.get(idx).copied().unwrap_or(cell.len());
+                format!("{cell:<w$}")
+            })
+            .collect();
+        println!("{}", parts.join(" | "));
+    };
+
+    print_row(&headers);
+    let sep: Vec<String> = widths.iter().map(|&w| "-".repeat(w)).collect();
+    println!("{}", sep.join("-+-"));
+    for row in &formatted_rows {
+        print_row(row);
+    }
+
+    if let Some(n) = limit {
+        if total_rows > n {
+            println!("({take_count} of {total_rows} rows shown, limited to {n})");
+            return Ok(());
+        }
+    }
+    println!(
+        "({take_count} row{})",
+        if take_count == 1 { "" } else { "s" }
+    );
+    Ok(())
+}
+
+fn cmd_get(args: &[String]) -> Result<(), String> {
+    if args.len() != 3 {
+        return Err("usage: vsqlite get <path.db> <table> <rowid>".to_string());
+    }
+    let db_path = Path::new(&args[0]);
+    let table_name = &args[1];
+    let rowid: i64 = args[2]
+        .parse()
+        .map_err(|_| format!("invalid rowid '{}'", args[2]))?;
+
+    let (table, maybe_payload) = with_pager_store(db_path, |store| {
+        let catalog = load_catalog(store).map_err(|e| format!("failed to load catalog: {e}"))?;
+        let table = catalog
+            .table(table_name)
+            .cloned()
+            .ok_or_else(|| format!("table '{table_name}' not found in '{}'", db_path.display()))?;
+        if table.rootpage == 0 {
+            return Err(format!(
+                "table '{table_name}' has rootpage 0 and cannot be queried directly"
+            ));
+        }
+        let root = PageNo::new(table.rootpage)
+            .map_err(|_| format!("invalid rootpage {} for table '{table_name}'", table.rootpage))?;
+        let payload = lookup_table(store, root, rowid)
+            .map_err(|e| format!("failed to lookup rowid {rowid} in '{table_name}': {e:?}"))?;
+        Ok((table, payload))
+    })?;
+
+    let Some(payload) = maybe_payload else {
+        return Err(format!("row {rowid} not found in table '{table_name}'"));
+    };
+
+    let values = decode_record(&payload)
+        .map_err(|e| format!("failed to decode record at rowid {rowid}: {e:?}"))?;
+
+    println!("Table: {} (rowid {})", table.name, rowid);
+    for (idx, val) in values.iter().enumerate() {
+        let col_name = table
+            .columns
+            .get(idx)
+            .map(|c| c.name.as_str())
+            .unwrap_or("?");
+        let is_ipk = table
+            .columns
+            .get(idx)
+            .is_some_and(|c| c.is_integer_primary_key);
+        if is_ipk && matches!(val, RecordValue::Null) {
+            println!("  {col_name}: INTEGER {rowid}");
+            continue;
+        }
+        match val {
+            RecordValue::Null => println!("  {col_name}: NULL"),
+            RecordValue::Integer(v) => println!("  {col_name}: INTEGER {v}"),
+            RecordValue::Real(bits) => {
+                println!("  {col_name}: REAL {} (0x{bits:016x})", f64::from_bits(*bits));
+            }
+            RecordValue::Blob(data) => {
+                println!(
+                    "  {col_name}: BLOB ({} bytes): {}",
+                    data.len(),
+                    format_hex(data)
+                );
+            }
+            RecordValue::Text(data) => match std::str::from_utf8(data) {
+                Ok(s) => println!("  {col_name}: TEXT \"{s}\""),
+                Err(_) => println!(
+                    "  {col_name}: TEXT ({} bytes, non-utf8): {}",
+                    data.len(),
+                    format_hex(data)
+                ),
+            },
+        }
+    }
+
+    Ok(())
 }
 
 fn cmd_varint(args: &[String]) -> Result<(), String> {

@@ -107,6 +107,9 @@ fn help_and_version_succeed() {
     assert!(stdout.contains("vsqlite recover <path.db>"));
     assert!(stdout.contains("vsqlite checkpoint <path.db> [--mode full|passive]"));
     assert!(stdout.contains("vsqlite page <path.db> <page_no>"));
+    assert!(stdout.contains("vsqlite tables <path.db>"));
+    assert!(stdout.contains("vsqlite scan <path.db> <table> [--limit N]"));
+    assert!(stdout.contains("vsqlite get <path.db> <table> <rowid>"));
     assert!(stdout.contains("vsqlite varint encode <u64>"));
     assert!(stdout.contains("vsqlite varint decode <hex>"));
     assert!(stdout.contains("vsqlite record decode <hex>"));
@@ -114,7 +117,7 @@ fn help_and_version_succeed() {
     let ver = vsqlite(&["--version"]);
     assert!(ver.status.success());
     let vout = String::from_utf8_lossy(&ver.stdout);
-    assert_eq!(vout.trim(), "vsqlite 0.2.0");
+    assert_eq!(vout.trim(), "vsqlite 0.3.0");
 }
 
 #[test]
@@ -354,6 +357,14 @@ fn errors_return_nonzero_exit_code() {
     let (valid_db, _) = create_sqlite3_wal_fixture(dir.path());
     assert!(!vsqlite(&["page", valid_db.to_str().unwrap(), "0"]).status.success());
     assert!(!vsqlite(&["page", valid_db.to_str().unwrap(), "999"]).status.success());
+    assert!(!vsqlite(&["tables", missing.to_str().unwrap()]).status.success());
+    assert!(!vsqlite(&["tables", corrupt.to_str().unwrap()]).status.success());
+    assert!(!vsqlite(&["scan", valid_db.to_str().unwrap(), "no_such_table"]).status.success());
+    assert!(!vsqlite(&["scan", valid_db.to_str().unwrap(), "items", "--limit", "abc"]).status.success());
+    assert!(!vsqlite(&["scan", valid_db.to_str().unwrap(), "items", "--bogus"]).status.success());
+    assert!(!vsqlite(&["get", valid_db.to_str().unwrap(), "no_such_table", "1"]).status.success());
+    assert!(!vsqlite(&["get", valid_db.to_str().unwrap(), "items", "not-an-int"]).status.success());
+    assert!(!vsqlite(&["get", valid_db.to_str().unwrap(), "items", "999"]).status.success());
     assert!(
         !vsqlite(&["checkpoint", valid_db.to_str().unwrap(), "--mode", "bogus"])
             .status
@@ -366,4 +377,161 @@ fn errors_return_nonzero_exit_code() {
     assert!(!vsqlite(&["record", "decode", "02 0a"]).status.success());
     assert!(!vsqlite(&["record", "decode", "zz"]).status.success());
     assert!(!vsqlite(&["bogus"]).status.success());
+}
+
+/// Creates a richer WAL-mode fixture with a table, secondary index, view, and
+/// uncheckpointed WAL rows (plus a new table/row committed only in WAL).
+fn create_rich_wal_catalog_fixture(dir: &Path) -> (PathBuf, PathBuf) {
+    let live_db = dir.join("rich_live.db");
+    let live_wal = dir.join("rich_live.db-wal");
+    let snap_db = dir.join("rich.db");
+    let snap_wal = dir.join("rich.db-wal");
+
+    let sql = format!(
+        "\
+PRAGMA page_size = 4096;
+PRAGMA journal_mode = WAL;
+PRAGMA wal_autocheckpoint = 0;
+CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT NOT NULL, score REAL);
+CREATE INDEX idx_users_name ON users(name);
+CREATE VIEW user_names AS SELECT name FROM users;
+INSERT INTO users(name, score) VALUES ('alice', 9.5), ('bob', 7.25);
+PRAGMA wal_checkpoint(TRUNCATE);
+INSERT INTO users(name, score) VALUES ('carol', 8.0), ('dave', 6.5);
+CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT);
+INSERT INTO notes(body) VALUES ('wal-only-note');
+.shell cp '{live_db}' '{snap_db}'
+.shell cp '{live_wal}' '{snap_wal}'
+",
+        live_db = live_db.display(),
+        snap_db = snap_db.display(),
+        live_wal = live_wal.display(),
+        snap_wal = snap_wal.display(),
+    );
+
+    let mut child = Command::new("sqlite3")
+        .arg(&live_db)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("sqlite3 binary must be installed for CLI e2e tests");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(sql.as_bytes())
+        .expect("failed to write SQL script to sqlite3 stdin");
+    let output = child.wait_with_output().expect("failed to wait on sqlite3");
+    assert!(
+        output.status.success(),
+        "sqlite3 failed: stdout={}, stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(snap_db.exists(), "rich snapshot db missing");
+    assert!(snap_wal.exists(), "rich snapshot wal missing");
+    (snap_db, snap_wal)
+}
+
+#[test]
+fn tables_lists_tables_indexes_views_including_wal_changes() {
+    let dir = TempDir::new("tables");
+    let (db_path, _) = create_rich_wal_catalog_fixture(dir.path());
+
+    let out = vsqlite(&["tables", db_path.to_str().unwrap()]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("TYPE"));
+    assert!(stdout.contains("NAME"));
+    assert!(stdout.contains("ROOTPAGE"));
+    assert!(stdout.contains("SQL"));
+    assert!(stdout.contains("table"));
+    assert!(stdout.contains("users"));
+    assert!(stdout.contains("CREATE TABLE users("));
+    assert!(stdout.contains("index"));
+    assert!(stdout.contains("idx_users_name"));
+    assert!(stdout.contains("CREATE INDEX idx_users_name"));
+    assert!(stdout.contains("view"));
+    assert!(stdout.contains("user_names"));
+    assert!(stdout.contains("CREATE VIEW user_names"));
+    // Newly created table present only in uncheckpointed WAL must be visible.
+    assert!(stdout.contains("notes"));
+    assert!(stdout.contains("CREATE TABLE notes("));
+}
+
+#[test]
+fn scan_reads_wal_and_main_rows_and_respects_limit() {
+    let dir = TempDir::new("scan");
+    let (db_path, _) = create_rich_wal_catalog_fixture(dir.path());
+
+    let out = vsqlite(&["scan", db_path.to_str().unwrap(), "users"]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("rowid"));
+    assert!(stdout.contains("name"));
+    assert!(stdout.contains("score"));
+    assert!(stdout.contains("alice"));
+    assert!(stdout.contains("bob"));
+    // Uncheckpointed WAL rows must appear.
+    assert!(stdout.contains("carol"));
+    assert!(stdout.contains("dave"));
+    assert!(stdout.contains("(4 rows)"));
+
+    let limited = vsqlite(&["scan", db_path.to_str().unwrap(), "users", "--limit", "2"]);
+    assert!(
+        limited.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&limited.stderr)
+    );
+    let lout = String::from_utf8_lossy(&limited.stdout);
+    assert!(lout.contains("alice"));
+    assert!(lout.contains("bob"));
+    assert!(!lout.contains("carol"));
+    assert!(!lout.contains("dave"));
+    assert!(lout.contains("(2 of 4 rows shown, limited to 2)"));
+
+    // WAL-only table scan must succeed too.
+    let notes_out = vsqlite(&["scan", db_path.to_str().unwrap(), "notes"]);
+    assert!(
+        notes_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&notes_out.stderr)
+    );
+    let nout = String::from_utf8_lossy(&notes_out.stdout);
+    assert!(nout.contains("wal-only-note"));
+    assert!(nout.contains("(1 row)"));
+}
+
+#[test]
+fn get_point_lookup_reads_wal_row_and_errors_on_missing() {
+    let dir = TempDir::new("get");
+    let (db_path, _) = create_rich_wal_catalog_fixture(dir.path());
+
+    // Row 4 ('dave') exists only in uncheckpointed WAL.
+    let out = vsqlite(&["get", db_path.to_str().unwrap(), "users", "4"]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Table: users (rowid 4)"));
+    assert!(stdout.contains("id: INTEGER 4"));
+    assert!(stdout.contains("name: TEXT \"dave\""));
+    assert!(stdout.contains("score: REAL 6.5"));
+
+    // Missing rowid returns non-zero exit code with clear message.
+    let missing = vsqlite(&["get", db_path.to_str().unwrap(), "users", "999"]);
+    assert!(!missing.status.success());
+    let stderr = String::from_utf8_lossy(&missing.stderr);
+    assert!(stderr.contains("row 999 not found in table 'users'"));
 }

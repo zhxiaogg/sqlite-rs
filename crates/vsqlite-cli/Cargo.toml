@@ -1,7 +1,7 @@
 [package]
 name = "vsqlite-cli"
-version = "0.2.0"
-description = "Playable CLI inspector, recovery, checkpoint, and codec tool for vsqlite"
+version = "0.3.0"
+description = "Playable CLI inspector, catalog/B-Tree reader, recovery, checkpoint, and codec tool for vsqlite"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -12,4 +12,5 @@ path = "src/main.rs"
 
 [dependencies]
 vsqlite-core = { path = "../vsqlite-core" }
+vsqlite-sql = { path = "../vsqlite-sql" }
 vsqlite-vfs = { path = "../vsqlite-vfs" }
