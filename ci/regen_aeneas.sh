@@ -53,6 +53,10 @@ echo "Extracting scoped LLBC from crates/vsqlite-core with charon (toolchain: $T
     --start-from vsqlite_core::header::encode_header \
     --start-from vsqlite_core::header::is_valid_header \
     --start-from vsqlite_core::header::is_valid_page_size \
+    --start-from vsqlite_core::record::serial_type_content_size \
+    --start-from vsqlite_core::record::integer_serial_type \
+    --start-from vsqlite_core::record::decode_record \
+    --start-from vsqlite_core::record::encode_record \
     --dest-file "$TMP_LLBC"
 )
 

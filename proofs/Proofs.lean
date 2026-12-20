@@ -17,3 +17,4 @@ import Proofs.BTree.PageBuf
 import Proofs.BTree.PageRoundtrip
 import Proofs.BTree.PageDefrag
 import Proofs.BTree.PageAlloc
+import Proofs.Record
