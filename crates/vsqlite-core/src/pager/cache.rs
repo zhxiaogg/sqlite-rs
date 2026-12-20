@@ -219,6 +219,35 @@ impl PageCache {
         Ok(())
     }
 
+    /// Collects all dirty resident pages sorted in ascending deterministic [`PageNo`] order.
+    pub(crate) fn dirty_pages(&self) -> Vec<(PageNo, &[u8])> {
+        let mut dirty: Vec<(PageNo, &[u8])> = Vec::new();
+        let mut index = 0usize;
+        while index < self.slots.len() {
+            if let Some(slot) = self.slots.get(index) {
+                if slot.dirty {
+                    if let Some(page_no) = slot.page_no {
+                        dirty.push((page_no, &slot.bytes));
+                    }
+                }
+            }
+            index += 1;
+        }
+        dirty.sort_by_key(|(page_no, _)| *page_no);
+        dirty
+    }
+
+    /// Marks every cached slot clean after a durable WAL commit.
+    pub(crate) fn clear_dirty(&mut self) {
+        let mut index = 0usize;
+        while index < self.slots.len() {
+            if let Some(slot) = self.slots.get_mut(index) {
+                slot.dirty = false;
+            }
+            index += 1;
+        }
+    }
+
     #[cfg(test)]
     #[allow(dead_code)]
     fn touch(&mut self, id: PageSlotId) {
