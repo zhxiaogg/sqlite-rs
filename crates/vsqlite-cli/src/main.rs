@@ -1,6 +1,7 @@
-//! `vsqlite` CLI (v0.1) — DB/WAL inspector, page dumper, and varint tool.
+//! `vsqlite` CLI (v0.2) — DB/WAL inspector, recovery, checkpoint, page dumper, and varint tool.
 //!
-//! Built directly on the verified `vsqlite-core` codecs and `Pager<PosixFile>`.
+//! Built directly on the verified `vsqlite-core` codecs, WAL recovery/checkpoint,
+//! and `Pager<PosixFile>`.
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -9,8 +10,8 @@ use std::process::ExitCode;
 use vsqlite_core::vfs::DiskFile;
 use vsqlite_core::{
     decode_header, decode_varint, decode_wal_frame_header, decode_wal_header, encode_varint,
-    verify_wal_frame_checksum, DatabaseHeader, PageNo, Pager, PagerError, WalChecksumEndian,
-    SQLITE_HEADER_SIZE, WAL_FRAME_HEADER_SIZE, WAL_HEADER_SIZE,
+    recover_wal_file, verify_wal_frame_checksum, CheckpointMode, DatabaseHeader, PageNo, Pager,
+    PagerError, WalChecksumEndian, SQLITE_HEADER_SIZE, WAL_FRAME_HEADER_SIZE, WAL_HEADER_SIZE,
 };
 use vsqlite_vfs::PosixFile;
 
@@ -44,6 +45,8 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "inspect" => cmd_inspect(&args[1..]),
+        "recover" => cmd_recover(&args[1..]),
+        "checkpoint" => cmd_checkpoint(&args[1..]),
         "page" => cmd_page(&args[1..]),
         "varint" => cmd_varint(&args[1..]),
         other => Err(format!(
@@ -59,6 +62,8 @@ vsqlite {VERSION} — formally verified SQLite3 storage inspector & codec CLI
 
 USAGE:
     vsqlite inspect <path.db>
+    vsqlite recover <path.db>
+    vsqlite checkpoint <path.db> [--mode full|passive]
     vsqlite page <path.db> <page_no> [--hex] [--bytes N]
     vsqlite varint encode <u64>
     vsqlite varint decode <hex>
@@ -70,9 +75,22 @@ COMMANDS:
         If <path.db>-wal exists, validate its 32-byte header, frame salt
         chain, cumulative checksums, and commit boundaries.
 
+    recover <path.db>
+        Run verified WAL crash recovery (recover_wal_file) on <path.db>-wal
+        and display recovered mx_frame, salt values, committed page mappings
+        (PageNo -> FrameNo), and whether trailing torn/uncommitted bytes were
+        cleanly ignored.
+
+    checkpoint <path.db> [--mode full|passive]
+        Execute verified Pager::checkpoint (default: full) to flush committed
+        WAL frames into <path.db>, sync .db, bump salt1 and WAL header
+        checksum, sync .db-wal, and report checkpoint statistics.
+
     page <path.db> <page_no> [--hex] [--bytes N]
-        Read a 1-based page through the verified Pager<PosixFile> and print
-        metadata plus a hex+ASCII dump (default: first {DEFAULT_DUMP_BYTES} bytes).
+        Read a 1-based page through the verified Pager<PosixFile> (opening via
+        Pager::open_and_recover when <path.db>-wal exists) and print its source
+        (wal frame N vs. main db), metadata, and a hex+ASCII dump (default:
+        first {DEFAULT_DUMP_BYTES} bytes).
 
     varint encode <u64>
         Encode an unsigned 64-bit integer as a canonical SQLite3 varint.
@@ -82,6 +100,8 @@ COMMANDS:
 
 EXAMPLES:
     vsqlite inspect sample.db
+    vsqlite recover sample.db
+    vsqlite checkpoint sample.db --mode full
     vsqlite page sample.db 1 --bytes 256
     vsqlite varint encode 300
     vsqlite varint decode \"82 2c\""
@@ -317,6 +337,185 @@ fn inspect_wal(wal_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn open_db_and_header(db_path: &Path) -> Result<(PosixFile, DatabaseHeader), String> {
+    let file = PosixFile::open(db_path)
+        .map_err(|e| format!("failed to open '{}': {e:?}", db_path.display()))?;
+
+    let mut header_buf = [0u8; SQLITE_HEADER_SIZE];
+    file.read_at(0, &mut header_buf).map_err(|e| {
+        format!(
+            "failed to read {SQLITE_HEADER_SIZE}-byte header from '{}': {e:?}",
+            db_path.display()
+        )
+    })?;
+    let hdr = decode_header(&header_buf).map_err(|e| {
+        format!(
+            "invalid SQLite3 header in '{}': {e:?}",
+            db_path.display()
+        )
+    })?;
+
+    Ok((file, hdr))
+}
+
+fn cmd_recover(args: &[String]) -> Result<(), String> {
+    if args.len() != 1 {
+        return Err("usage: vsqlite recover <path.db>".to_string());
+    }
+    let db_path = Path::new(&args[0]);
+    let (_db_file, hdr) = open_db_and_header(db_path)?;
+    let wal_path = wal_path_for(db_path);
+
+    println!("Recover: {}", db_path.display());
+    println!("  DB page size:           {} bytes", hdr.page_size);
+
+    if !wal_path.exists() {
+        println!("  WAL file:               none ({} not found)", wal_path.display());
+        println!("  mx_frame:               0");
+        println!("  Committed mappings:     0");
+        println!("  Trailing ignored:       NO");
+        return Ok(());
+    }
+
+    let wal_file = PosixFile::open(&wal_path)
+        .map_err(|e| format!("failed to open WAL '{}': {e:?}", wal_path.display()))?;
+    let wal_size = wal_file
+        .file_size()
+        .map_err(|e| format!("failed to stat WAL '{}': {e:?}", wal_path.display()))?;
+    let rec = recover_wal_file(&wal_file)
+        .map_err(|e| format!("WAL recovery failed for '{}': {e:?}", wal_path.display()))?;
+
+    println!("  WAL file:               {} ({wal_size} bytes)", wal_path.display());
+
+    let Some(wal_hdr) = rec.header else {
+        println!("  WAL header:             absent or invalid");
+        println!("  mx_frame:               0");
+        println!("  Committed mappings:     0");
+        let ignored = wal_size > 0;
+        println!(
+            "  Trailing ignored:       {}",
+            if ignored {
+                format!("YES ({wal_size} invalid/truncated bytes ignored)")
+            } else {
+                "NO".to_string()
+            }
+        );
+        return Ok(());
+    };
+
+    if wal_hdr.page_size != hdr.page_size {
+        return Err(format!(
+            "WAL page size ({}) does not match database page size ({})",
+            wal_hdr.page_size, hdr.page_size
+        ));
+    }
+
+    println!("  Checkpoint sequence:    {}", wal_hdr.checkpoint_seq);
+    println!(
+        "  Salts:                  salt1=0x{:08x} salt2=0x{:08x}",
+        wal_hdr.salt_1, wal_hdr.salt_2
+    );
+    println!("  mx_frame:               {}", rec.mx_frame);
+    println!("  Recovered db_size:      {} pages", rec.db_size);
+    println!("  Valid frames scanned:   {}", rec.scanned_valid_frames);
+
+    let frame_size = WAL_FRAME_HEADER_SIZE as u64 + u64::from(wal_hdr.page_size);
+    let consumed_bytes = WAL_HEADER_SIZE as u64 + rec.scanned_valid_frames * frame_size;
+    let torn_or_stale_bytes = wal_size.saturating_sub(consumed_bytes);
+    let uncommitted_frames = rec.scanned_valid_frames.saturating_sub(rec.mx_frame);
+
+    let mut entries = rec.index.entries().to_vec();
+    entries.sort_unstable_by_key(|e| e.page_no);
+    println!("  Committed mappings:     {}", entries.len());
+    for entry in &entries {
+        println!("    Page {} -> frame {}", entry.page_no.get(), entry.frame_no);
+    }
+
+    if torn_or_stale_bytes > 0 || uncommitted_frames > 0 {
+        let mut details = Vec::new();
+        if uncommitted_frames > 0 {
+            details.push(format!("{uncommitted_frames} uncommitted frame(s)"));
+        }
+        if torn_or_stale_bytes > 0 {
+            details.push(format!("{torn_or_stale_bytes} trailing torn/stale bytes"));
+        }
+        println!("  Trailing ignored:       YES ({})", details.join(", "));
+    } else {
+        println!("  Trailing ignored:       NO");
+    }
+
+    Ok(())
+}
+
+fn cmd_checkpoint(args: &[String]) -> Result<(), String> {
+    if args.is_empty() {
+        return Err("usage: vsqlite checkpoint <path.db> [--mode full|passive]".to_string());
+    }
+    let db_path = Path::new(&args[0]);
+    let mut mode = CheckpointMode::Full;
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--mode" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value after --mode (expected 'full' or 'passive')".to_string())?;
+                mode = match val.as_str() {
+                    "full" => CheckpointMode::Full,
+                    "passive" => CheckpointMode::Passive,
+                    other => {
+                        return Err(format!(
+                            "invalid checkpoint mode '{other}' (expected 'full' or 'passive')"
+                        ));
+                    }
+                };
+                i += 2;
+            }
+            other => {
+                return Err(format!("unknown flag '{other}' for 'vsqlite checkpoint'"));
+            }
+        }
+    }
+
+    let mode_label = match mode {
+        CheckpointMode::Full => "full",
+        CheckpointMode::Passive => "passive",
+    };
+
+    let (db_file, hdr) = open_db_and_header(db_path)?;
+    let wal_path = wal_path_for(db_path);
+
+    if !wal_path.exists() {
+        println!("Checkpoint: {}", db_path.display());
+        println!("  Mode:                   {mode_label}");
+        println!("  WAL file:               none ({} not found)", wal_path.display());
+        println!("  Frames copied:          0 / 0");
+        println!("  Pages written:          0");
+        return Ok(());
+    }
+
+    let wal_file = PosixFile::open(&wal_path)
+        .map_err(|e| format!("failed to open WAL '{}': {e:?}", wal_path.display()))?;
+    let mut pager = Pager::open_and_recover(db_file, wal_file, hdr.page_size as usize, 2)
+        .map_err(|e| format!("failed to open pager with WAL recovery: {e:?}"))?;
+    let report = pager
+        .checkpoint(mode)
+        .map_err(|e| format!("checkpoint failed for '{}': {e:?}", db_path.display()))?;
+
+    println!("Checkpoint: {}", db_path.display());
+    println!("  Mode:                   {mode_label}");
+    println!("  WAL file:               {}", wal_path.display());
+    println!(
+        "  Frames copied:          {} / {}",
+        report.checkpointed_frames, report.log_frames
+    );
+    println!("  Pages written:          {}", report.pages_written);
+    println!("  New salt1:              0x{:08x}", report.new_salt_1);
+    println!("  New checkpoint seq:     {}", report.new_checkpoint_seq);
+
+    Ok(())
+}
+
 fn cmd_page(args: &[String]) -> Result<(), String> {
     if args.len() < 2 {
         return Err("usage: vsqlite page <path.db> <page_no> [--hex] [--bytes N]".to_string());
@@ -351,26 +550,24 @@ fn cmd_page(args: &[String]) -> Result<(), String> {
         }
     }
 
-    let file = PosixFile::open(db_path)
-        .map_err(|e| format!("failed to open '{}': {e:?}", db_path.display()))?;
-
-    let mut header_buf = [0u8; SQLITE_HEADER_SIZE];
-    file.read_at(0, &mut header_buf).map_err(|e| {
-        format!(
-            "failed to read header from '{}': {e:?}",
-            db_path.display()
-        )
-    })?;
-    let hdr = decode_header(&header_buf).map_err(|e| {
-        format!(
-            "invalid SQLite3 header in '{}': {e:?}",
-            db_path.display()
-        )
-    })?;
-
+    let (file, hdr) = open_db_and_header(db_path)?;
     let page_size = hdr.page_size as usize;
-    let mut pager = Pager::new(file, page_size, 2)
-        .map_err(|e| format!("failed to initialize pager: {e:?}"))?;
+    let wal_path = wal_path_for(db_path);
+    let mut pager = if wal_path.exists() {
+        let wal_file = PosixFile::open(&wal_path)
+            .map_err(|e| format!("failed to open WAL '{}': {e:?}", wal_path.display()))?;
+        Pager::open_and_recover(file, wal_file, page_size, 2)
+            .map_err(|e| format!("failed to initialize pager with WAL recovery: {e:?}"))?
+    } else {
+        Pager::new(file, page_size, 2)
+            .map_err(|e| format!("failed to initialize pager: {e:?}"))?
+    };
+
+    let source_label = match pager.wal_index().lookup(page_no) {
+        Some(frame_no) => format!("wal frame {frame_no}"),
+        None => "main db".to_string(),
+    };
+
     pager
         .begin_read()
         .map_err(|e| format!("failed to begin read transaction: {e:?}"))?;
@@ -391,6 +588,7 @@ fn cmd_page(args: &[String]) -> Result<(), String> {
     let type_hint = bytes.get(btree_offset).copied().and_then(btree_page_type_label);
 
     println!("Page: {} (of {})", page_num, db_path.display());
+    println!("  Source:                 {source_label}");
     println!("  Page size:              {page_size} bytes");
     match type_hint {
         Some((byte, label)) => {

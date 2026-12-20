@@ -1,7 +1,7 @@
 [package]
 name = "vsqlite-cli"
-version = "0.1.0"
-description = "Playable CLI inspector and codec tool for vsqlite"
+version = "0.2.0"
+description = "Playable CLI inspector, recovery, checkpoint, and codec tool for vsqlite"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

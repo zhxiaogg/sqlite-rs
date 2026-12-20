@@ -104,6 +104,8 @@ fn help_and_version_succeed() {
     assert!(help.status.success());
     let stdout = String::from_utf8_lossy(&help.stdout);
     assert!(stdout.contains("vsqlite inspect <path.db>"));
+    assert!(stdout.contains("vsqlite recover <path.db>"));
+    assert!(stdout.contains("vsqlite checkpoint <path.db> [--mode full|passive]"));
     assert!(stdout.contains("vsqlite page <path.db> <page_no>"));
     assert!(stdout.contains("vsqlite varint encode <u64>"));
     assert!(stdout.contains("vsqlite varint decode <hex>"));
@@ -111,7 +113,7 @@ fn help_and_version_succeed() {
     let ver = vsqlite(&["--version"]);
     assert!(ver.status.success());
     let vout = String::from_utf8_lossy(&ver.stdout);
-    assert!(vout.starts_with("vsqlite "));
+    assert_eq!(vout.trim(), "vsqlite 0.2.0");
 }
 
 #[test]
@@ -198,19 +200,144 @@ fn varint_encode_and_decode_roundtrip() {
 }
 
 #[test]
+fn recover_real_sqlite3_wal_and_ignore_torn_trailing_bytes() {
+    let dir = TempDir::new("recover");
+    let (db_path, wal_path) = create_sqlite3_wal_fixture(dir.path());
+
+    let out = vsqlite(&["recover", db_path.to_str().unwrap()]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("DB page size:           4096 bytes"));
+    assert!(stdout.contains("Salts:                  salt1=0x"));
+    assert!(stdout.contains("salt2=0x"));
+    assert!(stdout.contains("mx_frame:               "));
+    assert!(!stdout.contains("mx_frame:               0\n"));
+    assert!(stdout.contains("Committed mappings:     "));
+    assert!(stdout.contains("Page 2 -> frame "));
+    assert!(stdout.contains("Trailing ignored:       NO"));
+
+    // Append partial trailing bytes to simulate a torn WAL write.
+    let mut wal_file = OpenOptions::new().append(true).open(&wal_path).unwrap();
+    wal_file.write_all(&[0xde, 0xad, 0xbe, 0xef, 0x01]).unwrap();
+    drop(wal_file);
+
+    let out_torn = vsqlite(&["recover", db_path.to_str().unwrap()]);
+    assert!(out_torn.status.success());
+    let stdout_torn = String::from_utf8_lossy(&out_torn.stdout);
+    assert!(stdout_torn.contains("Trailing ignored:       YES (5 trailing torn/stale bytes)"));
+    assert!(stdout_torn.contains("Page 2 -> frame "));
+}
+
+#[test]
+fn page_reads_wal_first_then_main_db_after_checkpoint() {
+    let dir = TempDir::new("wal_first_page");
+    let (db_path, _) = create_sqlite3_wal_fixture(dir.path());
+
+    // In the fixture, INSERT INTO items VALUES ('delta'), ('epsilon') modifies table leaf page 2 in the WAL.
+    let wal_page = vsqlite(&["page", db_path.to_str().unwrap(), "2", "--bytes", "256"]);
+    assert!(
+        wal_page.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&wal_page.stderr)
+    );
+    let wal_out = String::from_utf8_lossy(&wal_page.stdout);
+    assert!(wal_out.contains("Page: 2"));
+    assert!(wal_out.contains("Source:                 wal frame "));
+    assert!(wal_out.contains("0x0d (Table Leaf, header offset 0)"));
+
+    // Checkpoint the WAL (default mode: full).
+    let ckpt = vsqlite(&["checkpoint", db_path.to_str().unwrap()]);
+    assert!(
+        ckpt.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&ckpt.stderr)
+    );
+    let ckpt_out = String::from_utf8_lossy(&ckpt.stdout);
+    assert!(ckpt_out.contains("Mode:                   full"));
+    assert!(ckpt_out.contains("Frames copied:          "));
+    assert!(ckpt_out.contains("Pages written:          "));
+    assert!(ckpt_out.contains("New salt1:              0x"));
+    assert!(ckpt_out.contains("New checkpoint seq:     "));
+
+    // After checkpoint, page 2 is served from main db (WAL frames invalidated by salt1 bump).
+    let main_page = vsqlite(&["page", db_path.to_str().unwrap(), "2", "--bytes", "256"]);
+    assert!(main_page.status.success());
+    let main_out = String::from_utf8_lossy(&main_page.stdout);
+    assert!(main_out.contains("Source:                 main db"));
+}
+
+#[test]
+fn checkpoint_full_and_passive_preserve_sqlite3_integrity() {
+    for mode in ["full", "passive"] {
+        let dir = TempDir::new(&format!("ckpt-{mode}"));
+        let (db_path, _) = create_sqlite3_wal_fixture(dir.path());
+
+        let ckpt = vsqlite(&["checkpoint", db_path.to_str().unwrap(), "--mode", mode]);
+        assert!(
+            ckpt.status.success(),
+            "mode={mode} stderr: {}",
+            String::from_utf8_lossy(&ckpt.stderr)
+        );
+        let ckpt_out = String::from_utf8_lossy(&ckpt.stdout);
+        assert!(ckpt_out.contains(&format!("Mode:                   {mode}")));
+        assert!(!ckpt_out.contains("Frames copied:          0 / 0"));
+        assert!(!ckpt_out.contains("Pages written:          0\n"));
+
+        // Recovering after checkpoint must report mx_frame == 0.
+        let rec = vsqlite(&["recover", db_path.to_str().unwrap()]);
+        assert!(rec.status.success());
+        let rec_out = String::from_utf8_lossy(&rec.stdout);
+        assert!(rec_out.contains("mx_frame:               0"));
+        assert!(rec_out.contains("Committed mappings:     0"));
+
+        // Verify with real sqlite3 that DB integrity is ok and all 5 rows are readable.
+        let integrity = Command::new("sqlite3")
+            .arg(&db_path)
+            .arg("PRAGMA integrity_check;")
+            .output()
+            .expect("sqlite3 failed");
+        assert!(integrity.status.success());
+        assert_eq!(String::from_utf8_lossy(&integrity.stdout).trim(), "ok");
+
+        let rows = Command::new("sqlite3")
+            .arg(&db_path)
+            .arg("SELECT name FROM items ORDER BY id;")
+            .output()
+            .expect("sqlite3 failed");
+        assert!(rows.status.success());
+        let rows_out = String::from_utf8_lossy(&rows.stdout);
+        let lines: Vec<&str> = rows_out.lines().collect();
+        assert_eq!(lines, vec!["alpha", "beta", "gamma", "delta", "epsilon"]);
+    }
+}
+
+#[test]
 fn errors_return_nonzero_exit_code() {
     let dir = TempDir::new("errors");
     let missing = dir.path().join("does-not-exist.db");
     assert!(!vsqlite(&["inspect", missing.to_str().unwrap()]).status.success());
+    assert!(!vsqlite(&["recover", missing.to_str().unwrap()]).status.success());
+    assert!(!vsqlite(&["checkpoint", missing.to_str().unwrap()]).status.success());
 
     let corrupt = dir.path().join("corrupt.db");
     fs::write(&corrupt, vec![0u8; 256]).unwrap();
     assert!(!vsqlite(&["inspect", corrupt.to_str().unwrap()]).status.success());
+    assert!(!vsqlite(&["recover", corrupt.to_str().unwrap()]).status.success());
+    assert!(!vsqlite(&["checkpoint", corrupt.to_str().unwrap()]).status.success());
     assert!(!vsqlite(&["page", corrupt.to_str().unwrap(), "1"]).status.success());
 
     let (valid_db, _) = create_sqlite3_wal_fixture(dir.path());
     assert!(!vsqlite(&["page", valid_db.to_str().unwrap(), "0"]).status.success());
     assert!(!vsqlite(&["page", valid_db.to_str().unwrap(), "999"]).status.success());
+    assert!(
+        !vsqlite(&["checkpoint", valid_db.to_str().unwrap(), "--mode", "bogus"])
+            .status
+            .success()
+    );
 
     assert!(!vsqlite(&["varint", "encode", "not-a-number"]).status.success());
     assert!(!vsqlite(&["varint", "decode", "81"]).status.success());
