@@ -405,7 +405,7 @@ inductive vfs.IoError where
 | Injected : vfs.IoError
 
 /-- [vsqlite_core::Error]
-    Source: 'crates/vsqlite-core/src/lib.rs', lines 36:0-45:1
+    Source: 'crates/vsqlite-core/src/lib.rs', lines 40:0-49:1
     Visibility: public -/
 @[discriminant isize]
 inductive Error where

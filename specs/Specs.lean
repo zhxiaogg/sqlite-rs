@@ -6,3 +6,4 @@ import Specs.CrashDisk
 import Specs.WalCodec
 import Specs.Varint
 import Specs.Header
+import Specs.PagerState
