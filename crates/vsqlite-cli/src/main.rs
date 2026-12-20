@@ -1,9 +1,10 @@
-//! `vsqlite` CLI (v0.3) — DB/WAL inspector, catalog/B-Tree reader, recovery, checkpoint, page dumper, and varint tool.
+//! `vsqlite` CLI (v0.4) — Interactive SQL REPL, batch runner, DB/WAL inspector, catalog/B-Tree reader, recovery, checkpoint, page dumper, and varint tool.
 //!
 //! Built directly on the verified `vsqlite-core` codecs, B-Tree cursors, WAL
-//! recovery/checkpoint, `Pager<PosixFile>`, and `vsqlite-sql` catalog loader.
+//! recovery/checkpoint, `Pager<PosixFile>`, and `vsqlite-sql` `Connection` & catalog loader.
 
 use std::env;
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -14,7 +15,9 @@ use vsqlite_core::{
     CheckpointMode, DatabaseHeader, KeyBound, PageNo, Pager, PagerError, PagerPageStore,
     RecordValue, WalChecksumEndian, SQLITE_HEADER_SIZE, WAL_FRAME_HEADER_SIZE, WAL_HEADER_SIZE,
 };
-use vsqlite_sql::{load_catalog, SchemaObjectKind, TableSchema};
+use vsqlite_sql::{
+    load_catalog, Connection, ExecResult, QueryResult, SchemaObjectKind, TableSchema, Value,
+};
 use vsqlite_vfs::PosixFile;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -46,6 +49,7 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("vsqlite {VERSION}");
             Ok(())
         }
+        "sql" => cmd_sql(&args[1..]),
         "inspect" => cmd_inspect(&args[1..]),
         "recover" => cmd_recover(&args[1..]),
         "checkpoint" => cmd_checkpoint(&args[1..]),
@@ -55,6 +59,16 @@ fn run(args: &[String]) -> Result<(), String> {
         "get" => cmd_get(&args[1..]),
         "varint" => cmd_varint(&args[1..]),
         "record" => cmd_record(&args[1..]),
+        other
+            if !other.starts_with('-')
+                && (other.contains('/')
+                    || other.contains('\\')
+                    || other.contains('.')
+                    || Path::new(other).exists()
+                    || args.len() > 1) =>
+        {
+            cmd_sql(args)
+        }
         other => Err(format!(
             "unknown command '{other}' (run 'vsqlite --help' for usage)"
         )),
@@ -67,6 +81,7 @@ fn print_help() {
 vsqlite {VERSION} — formally verified SQLite3 storage inspector & codec CLI
 
 USAGE:
+    vsqlite [sql] <path.db> [-c \"<SQL>\"] [--mode table|list|csv] [--headers on|off]
     vsqlite inspect <path.db>
     vsqlite recover <path.db>
     vsqlite checkpoint <path.db> [--mode full|passive]
@@ -80,6 +95,13 @@ USAGE:
     vsqlite --help | --version
 
 COMMANDS:
+    sql <path.db> [-c \"<SQL>\"] [--mode table|list|csv] [--headers on|off]
+        Open (or create) <path.db> via vsqlite_sql::Connection.
+        With -c, execute one or more ';'-separated SQL statements in batch mode.
+        Without -c, start an interactive or piped SQL REPL supporting dot-commands
+        (.tables, .schema, .mode, .headers, .help, .quit/.exit).
+        Shorthand: `vsqlite <path.db> ...` is equivalent to `vsqlite sql <path.db> ...`.
+
     inspect <path.db>
         Decode and display the verified 100-byte SQLite3 database header.
         If <path.db>-wal exists, validate its 32-byte header, frame salt
@@ -126,6 +148,9 @@ COMMANDS:
         verified decode_record codec and print each column type and value.
 
 EXAMPLES:
+    vsqlite sample.db
+    vsqlite sample.db -c \"CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO items VALUES (1, 'alpha'); SELECT * FROM items;\"
+    vsqlite sql sample.db --mode csv --headers on -c \"SELECT * FROM items;\"
     vsqlite inspect sample.db
     vsqlite recover sample.db
     vsqlite checkpoint sample.db --mode full
@@ -1143,4 +1168,514 @@ fn hex_nibble(b: u8) -> Option<u8> {
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OutputMode {
+    Table,
+    List,
+    Csv,
+}
+
+impl OutputMode {
+    fn parse(s: &str) -> Result<Self, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "table" => Ok(OutputMode::Table),
+            "list" => Ok(OutputMode::List),
+            "csv" => Ok(OutputMode::Csv),
+            other => Err(format!(
+                "invalid output mode '{other}' (expected 'table', 'list', or 'csv')"
+            )),
+        }
+    }
+}
+
+fn parse_headers_flag(s: &str) -> Result<bool, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "on" | "true" | "1" | "yes" => Ok(true),
+        "off" | "false" | "0" | "no" => Ok(false),
+        other => Err(format!(
+            "invalid --headers value '{other}' (expected 'on' or 'off')"
+        )),
+    }
+}
+
+fn cmd_sql(args: &[String]) -> Result<(), String> {
+    if args.is_empty() {
+        return Err(
+            "usage: vsqlite [sql] <path.db> [-c \"<SQL>\"] [--mode table|list|csv] [--headers on|off]"
+                .to_string(),
+        );
+    }
+
+    let db_path = Path::new(&args[0]);
+    let mut batch_sql: Option<String> = None;
+    let mut mode = OutputMode::Table;
+    let mut headers = true;
+
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-c" | "--command" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing SQL string after -c".to_string())?;
+                batch_sql = Some(val.clone());
+                i += 2;
+            }
+            "--mode" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value after --mode (expected 'table', 'list', or 'csv')".to_string())?;
+                mode = OutputMode::parse(val)?;
+                i += 2;
+            }
+            "--headers" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value after --headers (expected 'on' or 'off')".to_string())?;
+                headers = parse_headers_flag(val)?;
+                i += 2;
+            }
+            other => {
+                return Err(format!("unknown flag '{other}' for 'vsqlite sql'"));
+            }
+        }
+    }
+
+    let mut conn = Connection::open(db_path)
+        .map_err(|e| format!("failed to open '{}': {e}", db_path.display()))?;
+
+    if let Some(sql) = batch_sql {
+        let stmts = split_sql_statements(&sql);
+        for stmt in stmts {
+            let trimmed = stmt.trim();
+            if trimmed.is_empty() || is_comment_only_sql(trimmed) {
+                continue;
+            }
+            let result = conn.execute(trimmed).map_err(|e| e.to_string())?;
+            if let ExecResult::Query(q) = result {
+                print_query_result(&q, mode, headers)?;
+            }
+        }
+        return Ok(());
+    }
+
+    run_repl(&mut conn, mode, headers)
+}
+
+fn run_repl(
+    conn: &mut Connection<PosixFile>,
+    mut mode: OutputMode,
+    mut headers: bool,
+) -> Result<(), String> {
+    let stdin = io::stdin();
+    let is_tty = stdin.is_terminal();
+    let mut reader = stdin.lock();
+    let mut line = String::new();
+    let mut buffer = String::new();
+
+    loop {
+        if is_tty {
+            let prompt = if buffer.trim().is_empty() {
+                "vsqlite> "
+            } else {
+                "   ...> "
+            };
+            print!("{prompt}");
+            io::stdout()
+                .flush()
+                .map_err(|e| format!("failed to flush stdout: {e}"))?;
+        }
+
+        line.clear();
+        let bytes_read = reader
+            .read_line(&mut line)
+            .map_err(|e| format!("failed to read stdin: {e}"))?;
+        if bytes_read == 0 {
+            if is_tty {
+                println!();
+            }
+            break;
+        }
+
+        let trimmed = line.trim();
+        if buffer.trim().is_empty() {
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.starts_with('.') {
+                let keep_going = handle_dot_command(conn, trimmed, &mut mode, &mut headers)?;
+                if !keep_going {
+                    break;
+                }
+                continue;
+            }
+        }
+
+        buffer.push_str(&line);
+        let (complete_stmts, remainder) = take_complete_statements(&buffer);
+        if !complete_stmts.is_empty() {
+            buffer = remainder;
+            for stmt in complete_stmts {
+                let s = stmt.trim();
+                if s.is_empty() || is_comment_only_sql(s) {
+                    continue;
+                }
+                match conn.execute(s) {
+                    Ok(ExecResult::Query(q)) => {
+                        print_query_result(&q, mode, headers)?;
+                    }
+                    Ok(ExecResult::Modify {
+                        rows_affected,
+                        last_insert_rowid: _,
+                    }) => {
+                        if is_tty {
+                            println!(
+                                "OK ({rows_affected} row{} affected)",
+                                if rows_affected == 1 { "" } else { "s" }
+                            );
+                        }
+                    }
+                    Ok(ExecResult::Ddl | ExecResult::Transaction) => {}
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn handle_dot_command(
+    conn: &Connection<PosixFile>,
+    line: &str,
+    mode: &mut OutputMode,
+    headers: &mut bool,
+) -> Result<bool, String> {
+    let mut parts = line.split_whitespace();
+    let Some(cmd) = parts.next() else {
+        return Ok(true);
+    };
+
+    match cmd {
+        ".quit" | ".exit" => Ok(false),
+        ".help" => {
+            println!(
+                "\
+.tables                 List table names sorted alphabetically
+.schema [table]         Show CREATE TABLE SQL (optionally filtered by table)
+.mode table|list|csv    Set output format (default: table)
+.headers on|off         Toggle column headers (default: on)
+.help                   Show this help message
+.quit | .exit           Exit the REPL"
+            );
+            Ok(true)
+        }
+        ".tables" => {
+            let mut names: Vec<&str> = conn.catalog().tables().map(|t| t.name.as_str()).collect();
+            names.sort_unstable();
+            if !names.is_empty() {
+                println!("{}", names.join("\n"));
+            }
+            Ok(true)
+        }
+        ".schema" => {
+            let filter = parts.next();
+            let mut tables: Vec<&vsqlite_sql::TableSchema> = conn.catalog().tables().collect();
+            tables.sort_unstable_by_key(|t| t.name.as_str());
+            for tbl in tables {
+                if let Some(target) = filter {
+                    if !tbl.name.eq_ignore_ascii_case(target) {
+                        continue;
+                    }
+                }
+                let sql = tbl.sql.trim_end_matches(';');
+                println!("{sql};");
+            }
+            Ok(true)
+        }
+        ".mode" => {
+            if let Some(val) = parts.next() {
+                match OutputMode::parse(val) {
+                    Ok(m) => *mode = m,
+                    Err(e) => eprintln!("error: {e}"),
+                }
+            } else {
+                let current = match *mode {
+                    OutputMode::Table => "table",
+                    OutputMode::List => "list",
+                    OutputMode::Csv => "csv",
+                };
+                println!("current output mode: {current}");
+            }
+            Ok(true)
+        }
+        ".headers" => {
+            if let Some(val) = parts.next() {
+                match parse_headers_flag(val) {
+                    Ok(h) => *headers = h,
+                    Err(e) => eprintln!("error: {e}"),
+                }
+            } else {
+                println!("headers: {}", if *headers { "on" } else { "off" });
+            }
+            Ok(true)
+        }
+        other => {
+            eprintln!("error: unknown command '{other}' (type .help for help)");
+            Ok(true)
+        }
+    }
+}
+
+/// Splits a SQL string into individual `;`-terminated statements (plus any
+/// trailing non-empty statement without a final `;`), respecting single-quoted
+/// strings (`'...'` with `''` escapes), double-quoted identifiers (`"..."` with
+/// `""` escapes), `--` line comments, and `/* ... */` block comments.
+fn split_sql_statements(input: &str) -> Vec<String> {
+    let (mut stmts, remainder) = take_complete_statements(input);
+    let tail = remainder.trim();
+    if !tail.is_empty() && !is_comment_only_sql(tail) {
+        stmts.push(tail.to_string());
+    }
+    stmts
+}
+
+/// Extracts every complete `;`-terminated statement from `input` and returns
+/// `(completed_statements, remaining_incomplete_buffer)`.
+fn take_complete_statements(input: &str) -> (Vec<String>, String) {
+    let mut stmts = Vec::new();
+    let bytes = input.as_bytes();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    let mut in_single_quote = false;
+    let mut in_double_quote = false;
+    let mut in_line_comment = false;
+    let mut in_block_comment = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        let next = bytes.get(i + 1).copied();
+
+        if in_line_comment {
+            if b == b'\n' {
+                in_line_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        if in_block_comment {
+            if b == b'*' && next == Some(b'/') {
+                in_block_comment = false;
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+
+        if in_single_quote {
+            if b == b'\'' {
+                if next == Some(b'\'') {
+                    i += 2;
+                    continue;
+                }
+                in_single_quote = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        if in_double_quote {
+            if b == b'"' {
+                if next == Some(b'"') {
+                    i += 2;
+                    continue;
+                }
+                in_double_quote = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        match b {
+            b'-' if next == Some(b'-') => {
+                in_line_comment = true;
+                i += 2;
+            }
+            b'/' if next == Some(b'*') => {
+                in_block_comment = true;
+                i += 2;
+            }
+            b'\'' => {
+                in_single_quote = true;
+                i += 1;
+            }
+            b'"' => {
+                in_double_quote = true;
+                i += 1;
+            }
+            b';' => {
+                let stmt = input[start..i].trim();
+                if !stmt.is_empty() && !is_comment_only_sql(stmt) {
+                    stmts.push(stmt.to_string());
+                }
+                start = i + 1;
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+
+    let remainder = input[start..].to_string();
+    (stmts, remainder)
+}
+
+fn is_comment_only_sql(sql: &str) -> bool {
+    let bytes = sql.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let next = bytes.get(i + 1).copied();
+        if b.is_ascii_whitespace() {
+            i += 1;
+        } else if b == b'-' && next == Some(b'-') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if b == b'/' && next == Some(b'*') {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+fn format_sql_value(val: &Value) -> String {
+    match val {
+        Value::Null => String::new(),
+        Value::Integer(v) => v.to_string(),
+        Value::Real(v) => format!("{v}"),
+        Value::Text(s) => s.clone(),
+        Value::Blob(bytes) => format!("X'{}'", bytes.iter().map(|b| format!("{b:02X}")).collect::<String>()),
+    }
+}
+
+fn format_sql_value_table(val: &Value) -> String {
+    match val {
+        Value::Null => "NULL".to_string(),
+        other => format_sql_value(other),
+    }
+}
+
+fn csv_escape(field: &str) -> String {
+    if field.contains([',', '"', '\n', '\r']) {
+        let mut out = String::with_capacity(field.len() + 2);
+        out.push('"');
+        for ch in field.chars() {
+            if ch == '"' {
+                out.push('"');
+            }
+            out.push(ch);
+        }
+        out.push('"');
+        out
+    } else {
+        field.to_string()
+    }
+}
+
+fn print_query_result(result: &QueryResult, mode: OutputMode, headers: bool) -> Result<(), String> {
+    let mut out = io::stdout().lock();
+    match mode {
+        OutputMode::List => {
+            if headers && !result.columns.is_empty() {
+                writeln!(out, "{}", result.columns.join("|"))
+                    .map_err(|e| format!("write error: {e}"))?;
+            }
+            for row in &result.rows {
+                let cells: Vec<String> = row.iter().map(format_sql_value).collect();
+                writeln!(out, "{}", cells.join("|")).map_err(|e| format!("write error: {e}"))?;
+            }
+        }
+        OutputMode::Csv => {
+            if headers && !result.columns.is_empty() {
+                let cells: Vec<String> = result.columns.iter().map(|c| csv_escape(c)).collect();
+                writeln!(out, "{}", cells.join(",")).map_err(|e| format!("write error: {e}"))?;
+            }
+            for row in &result.rows {
+                let cells: Vec<String> = row
+                    .iter()
+                    .map(|v| csv_escape(&format_sql_value(v)))
+                    .collect();
+                writeln!(out, "{}", cells.join(",")).map_err(|e| format!("write error: {e}"))?;
+            }
+        }
+        OutputMode::Table => {
+            let formatted_rows: Vec<Vec<String>> = result
+                .rows
+                .iter()
+                .map(|row| row.iter().map(format_sql_value_table).collect())
+                .collect();
+
+            let col_count = result
+                .columns
+                .len()
+                .max(formatted_rows.iter().map(Vec::len).max().unwrap_or(0));
+            if col_count == 0 {
+                return Ok(());
+            }
+
+            let mut widths = vec![0usize; col_count];
+            if headers {
+                for (idx, col) in result.columns.iter().enumerate() {
+                    widths[idx] = widths[idx].max(col.len());
+                }
+            }
+            for row in &formatted_rows {
+                for (idx, cell) in row.iter().enumerate() {
+                    widths[idx] = widths[idx].max(cell.len());
+                }
+            }
+
+            if headers && !result.columns.is_empty() {
+                let header_line: Vec<String> = result
+                    .columns
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, col)| format!("{col:<w$}", w = widths[idx]))
+                    .collect();
+                writeln!(out, "{}", header_line.join(" | "))
+                    .map_err(|e| format!("write error: {e}"))?;
+
+                let sep_line: Vec<String> = widths.iter().map(|&w| "-".repeat(w)).collect();
+                writeln!(out, "{}", sep_line.join("-+-"))
+                    .map_err(|e| format!("write error: {e}"))?;
+            }
+
+            for row in &formatted_rows {
+                let line_parts: Vec<String> = (0..col_count)
+                    .map(|idx| {
+                        let cell = row.get(idx).map(String::as_str).unwrap_or("");
+                        format!("{cell:<w$}", w = widths[idx])
+                    })
+                    .collect();
+                writeln!(out, "{}", line_parts.join(" | "))
+                    .map_err(|e| format!("write error: {e}"))?;
+            }
+        }
+    }
+    Ok(())
 }

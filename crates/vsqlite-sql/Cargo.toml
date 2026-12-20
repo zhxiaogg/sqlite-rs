@@ -8,3 +8,4 @@ repository.workspace = true
 
 [dependencies]
 vsqlite-core = { path = "../vsqlite-core" }
+vsqlite-vfs = { path = "../vsqlite-vfs" }

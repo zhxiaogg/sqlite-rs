@@ -117,7 +117,7 @@ fn help_and_version_succeed() {
     let ver = vsqlite(&["--version"]);
     assert!(ver.status.success());
     let vout = String::from_utf8_lossy(&ver.stdout);
-    assert_eq!(vout.trim(), "vsqlite 0.3.0");
+    assert_eq!(vout.trim(), "vsqlite 0.4.0");
 }
 
 #[test]
