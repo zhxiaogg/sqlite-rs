@@ -29,9 +29,9 @@ Properties mathematically proved in Lean 4 over **all** inputs and reachable sta
 
 ### Outside the Formal Proof Boundary
 Components **not** proved in Lean 4 (addressed via bounded verification, isolation, and empirical testing):
-- **Thin `unsafe` C-ABI FFI Shim (`vsqlite-capi`, future):** Verified with **Kani** (bounded model checking), `miri`, and C-ABI conformance tests.
-- **OS VFS Adapter (`vsqlite-vfs`, future):** Thin POSIX syscall wrapper (`pread`, `pwrite`, `fsync`, `fdatasync`, file locking) bridging the verified core to the host OS.
-- **SQL Parser, Query Planner & Full VDBE Semantics (future):** Validated via differential testing against upstream C `sqlite3` (SQL Logic Test / SLT) and fuzzing, rather than full Lean 4 equivalence proofs.
+- **Thin `unsafe` C-ABI FFI Shim (`crates/vsqlite-capi/`):** Audited `libsqlite3` drop-in C-ABI shim (`cdylib` + `staticlib` + `rlib`) strictly isolated **outside** `crates/vsqlite-core/` and `crates/vsqlite-sql/` (both of which retain `#![forbid(unsafe_code)]`). Every `extern "C"` entrypoint wraps Rust execution in `std::panic::catch_unwind`, routes pointer/length/index validation through pure-Rust guards verified with **Kani** bounded model checking (`#[cfg(kani)]` harnesses), and is verified for absence of UB and memory leaks under **Miri** plus end-to-end C conformance tests cross-checked against upstream `sqlite3`.
+- **OS VFS Adapter (`crates/vsqlite-vfs/`):** Thin POSIX syscall wrapper (`pread`, `pwrite`, `fsync`, `fdatasync`, file locking) bridging the verified core to the host OS.
+- **SQL Parser, Query Planner & Executor (`crates/vsqlite-sql/`):** Safe Rust (`#![forbid(unsafe_code)]`) validated via differential testing against upstream C `sqlite3` (SQL Logic Test / SLT) and fuzzing, rather than full Lean 4 equivalence proofs.
 - **Non-functional properties:** Timing side channels, CPU/memory exhaustion (OOM), and stack overflow.
 
 ---

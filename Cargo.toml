@@ -5,6 +5,7 @@ members = [
     "crates/vsqlite-vfs",
     "crates/vsqlite-cli",
     "crates/vsqlite-bench",
+    "crates/vsqlite-capi",
 ]
 resolver = "2"
 

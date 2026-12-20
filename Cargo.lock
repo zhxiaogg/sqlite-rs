@@ -362,6 +362,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "vsqlite-capi"
+version = "0.1.0"
+dependencies = [
+ "vsqlite-core",
+ "vsqlite-sql",
+ "vsqlite-vfs",
+]
+
+[[package]]
 name = "vsqlite-cli"
 version = "0.4.0"
 dependencies = [
